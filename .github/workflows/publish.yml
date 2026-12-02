@@ -199,10 +199,11 @@ jobs:
           echo "exists=$exists" >> "$GITHUB_OUTPUT"
 
       # pubspec_overrides.yaml points absmartly_dart at the local path for
-      # development; drop it so the package resolves against pub.dev.
-      - name: Remove local overrides
+      # development; empty it so the package resolves against pub.dev.
+      - name: Clear local overrides
         if: steps.published.outputs.exists != 'true'
-        run: rm -f pubspec_overrides.yaml
+        run: |
+          echo 'dependency_overrides: {}' > pubspec_overrides.yaml
         working-directory: packages/flutter_sdk
 
       - name: Install dependencies
