@@ -2,7 +2,7 @@ import 'dart:async';
 
 import 'package:absmartly_dart/src/audience_matcher.dart';
 import 'package:absmartly_dart/src/java/time/clock.dart';
-import 'package:absmartly_sdk/absmartly_sdk.dart';
+import 'package:absmartly_sdk/absmartly.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 

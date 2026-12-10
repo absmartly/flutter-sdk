@@ -661,10 +661,13 @@ void main() {
   test(
       'getTreatmentOnOverriddenExperimentTriggersApplicableHoldoutExposureBothArms',
       () async {
-    for (final (unitId, name, arm) in [
-      (uid, 'exp_holdout_override_held_out', 0),
-      (uidNotHeldOut, 'exp_holdout_override_not_held_out', 1),
+    for (final row in [
+      [uid, 'exp_holdout_override_held_out', 0],
+      [uidNotHeldOut, 'exp_holdout_override_not_held_out', 1],
     ]) {
+      final unitId = row[0] as String;
+      final name = row[1] as String;
+      final arm = row[2] as int;
       publisher.events.clear();
       final context = await readyWith(
           ContextConfig.create()

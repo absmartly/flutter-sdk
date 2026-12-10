@@ -74,7 +74,7 @@ void main() {
         switchbackClusterKeyOrders(
                 '{"a":"switchbackClusters","switchbackClusters":{"x":{"y":[1,"}"]},'
                 r'"2":"p"},"b":[{"switchbackClusters":{}}]}')!
-            .map((o) => '${o.$1} ${o.$2}'),
+            .map((o) => '${o.path} ${o.keys}'),
         ['[switchbackClusters] [x, 2]', '[b, 0, switchbackClusters] []']);
     expect(switchbackClusterKeyOrders('{"e":[]}'), isEmpty);
     expect(switchbackClusterKeyOrders('{"switchbackClusters":{"a"'), isNull);
@@ -85,8 +85,8 @@ void main() {
       'switchbackClusters': {'a': 1}
     };
     withSwitchbackClusterKeyOrder(decoded, [
-      (['switchbackClusters'], ['b']),
-      (['missing', 0], ['a']),
+      const ClusterKeyOrder(['switchbackClusters'], ['b']),
+      const ClusterKeyOrder(['missing', 0], ['a']),
     ]);
     expect(decoded['switchbackClusters']!.keys, ['a']);
   });

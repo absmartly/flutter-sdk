@@ -474,22 +474,22 @@ void main() {
     return (nowMs - start) ~/ periodMs;
   }
 
-  (int, bool) oracle(Experiment e, String uid, String? key, int nowMs) {
+  // The expected variant (key) and eligibility (value).
+  MapEntry<int, bool> oracle(Experiment e, String uid, String? key, int nowMs) {
     final int? periodIndex = oraclePeriodIndex(e, nowMs);
     if (key == null || periodIndex == null) {
-      return (0, false);
+      return const MapEntry(0, false);
     }
     final bool eligible = VariantAssigner(Hashing.hashUnit(uid))
             .assign(e.trafficSplit, e.trafficSeedHi, e.trafficSeedLo) ==
         1;
     if (!eligible) {
-      return (0, false);
+      return const MapEntry(0, false);
     }
-    return (
-      SwitchbackAssigner.assign(
-          key, BigInt.from(periodIndex), sbcSeed, e.split.length),
-      true
-    );
+    return MapEntry(
+        SwitchbackAssigner.assign(
+            key, BigInt.from(periodIndex), sbcSeed, e.split.length),
+        true);
   }
 
   Future<Context> gridContext(
@@ -547,8 +547,9 @@ void main() {
                 a + 11 * periodMs
               ]) {
                 final String? oracleKey = cluster == 'single' ? key : null;
-                final (variant, isEligible) =
-                    oracle(experiment, uid, oracleKey, at);
+                final expected = oracle(experiment, uid, oracleKey, at);
+                final int variant = expected.key;
+                final bool isEligible = expected.value;
                 final context = await gridContext(cluster, uid, key, at);
                 final message = '$cluster/$a/$periodMs/$uid/$key/$at';
                 expect(context.getTreatment('sbc'), variant, reason: message);
@@ -595,7 +596,7 @@ void main() {
     experiment.switchbackPeriodMs = hour;
     const int at = anchor + 8 * hour + 5;
     expect(oraclePeriodIndex(experiment, at), isNotNull);
-    expect(oracle(experiment, 'uid-0', 's-1', at).$2, isTrue);
+    expect(oracle(experiment, 'uid-0', 's-1', at).value, isTrue);
     final context = await gridContext('single', 'uid-0', 's-1', at);
     expect(context.getTreatment('sbc'), 0);
     expect(switchbackResolutionForTest(context, 'sbc')!.eligible, isFalse);

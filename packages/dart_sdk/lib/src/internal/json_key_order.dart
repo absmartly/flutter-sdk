@@ -8,11 +8,19 @@ import 'context_counters.dart';
 // The path from the payload root to a value: map keys and list indices.
 typedef JsonPath = List<Object>;
 
+// A "switchbackClusters" object's path and its keys in wire order.
+class ClusterKeyOrder {
+  const ClusterKeyOrder(this.path, this.keys);
+
+  final JsonPath path;
+  final List<String> keys;
+}
+
 // Every object-valued "switchbackClusters" member in [json], with its path
 // and its keys in wire order (first occurrence of a repeated key). Field
 // names are compared decoded, so an escaped spelling counts. Null when [json]
 // is not well-formed enough to follow.
-List<(JsonPath, List<String>)>? switchbackClusterKeyOrders(final String json) {
+List<ClusterKeyOrder>? switchbackClusterKeyOrders(final String json) {
   ContextCounters.keyOrderScans++;
   final _Scanner scanner = _Scanner(json);
   try {
@@ -56,8 +64,10 @@ bool _isArrayIndex(final Object? key) {
 // that path's wire order. A path that does not lead to a map with exactly
 // the recorded keys is left as decoded.
 dynamic withSwitchbackClusterKeyOrder(
-    final dynamic decoded, final List<(JsonPath, List<String>)> orders) {
-  for (final (JsonPath path, List<String> order) in orders) {
+    final dynamic decoded, final List<ClusterKeyOrder> orders) {
+  for (final ClusterKeyOrder entry in orders) {
+    final JsonPath path = entry.path;
+    final List<String> order = entry.keys;
     dynamic node = decoded;
     for (final Object step in path) {
       if (step is String && node is Map) {
@@ -88,7 +98,7 @@ class _Scanner {
 
   final String json;
   int i = 0;
-  final List<(JsonPath, List<String>)> found = [];
+  final List<ClusterKeyOrder> found = [];
 
   Never fail() => throw const FormatException();
 
@@ -137,14 +147,19 @@ class _Scanner {
       switch (e) {
         case 0x6e: // n
           out.writeCharCode(0x0a);
+          break;
         case 0x74: // t
           out.writeCharCode(0x09);
+          break;
         case 0x72: // r
           out.writeCharCode(0x0d);
+          break;
         case 0x62: // b
           out.writeCharCode(0x08);
+          break;
         case 0x66: // f
           out.writeCharCode(0x0c);
+          break;
         case 0x75: // u
           if (i + 4 > json.length) {
             fail();
@@ -155,8 +170,10 @@ class _Scanner {
           }
           out.writeCharCode(code);
           i += 4;
+          break;
         default:
           out.writeCharCode(e);
+          break;
       }
     }
   }
@@ -178,7 +195,7 @@ class _Scanner {
         expect(0x3a);
         final JsonPath child = [...path, key];
         if (key == 'switchbackClusters' && peek(0x7b)) {
-          found.add((child, clusterKeys()));
+          found.add(ClusterKeyOrder(child, clusterKeys()));
         } else {
           value(child);
         }

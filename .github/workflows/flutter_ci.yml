@@ -94,8 +94,14 @@ jobs:
         run: flutter pub publish --dry-run
         working-directory: packages/flutter_sdk
 
+      # Code written against the published 2.1.2 API must compile and keep its
+      # released behaviour.
+      - name: 2.1.2 source compatibility
+        run: flutter pub get && dart format --output=none --set-exit-if-changed lib test && flutter analyze --no-fatal-infos --no-fatal-warnings && flutter test
+        working-directory: packages/compat_2_1
+
   test_web:
-    name: Test dart_sdk compiled to JavaScript
+    name: Test dart_sdk compiled to JavaScript (Flutter Web)
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -106,17 +112,26 @@ jobs:
         with:
           sdk: stable
 
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
       - name: Install dependencies (dart_sdk)
         run: dart pub get
         working-directory: packages/dart_sdk
 
-      # On the web an int is a JavaScript number: the hashing, the switchback
-      # golden vectors (64-bit seeds and periods) and the switchback cluster
-      # rule must give the VM's results. These suites do not use dart:io.
+      # On the web an int is a JavaScript number: the hashing, assignment
+      # (reference vectors from the JavaScript SDK, numeric UID hash input,
+      # assign-rule variants), the switchback golden vectors (64-bit seeds and
+      # periods) and the switchback cluster rule must give the VM's results.
+      # These suites do not use dart:io.
       - name: Test dart_sdk on node and Chrome
         run: >-
           dart test -p node,chrome
           test/internal
+          test/cross_platform_context_test.dart
+          test/assignment_rules_platform_test.dart
           test/context_switchback_test.dart
           test/context_switchback_cluster_test.dart
           test/context_switchback_cluster_rule_test.dart
@@ -130,8 +145,9 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      # Keep in sync with the lower bound of environment.sdk in
-      # packages/dart_sdk/pubspec.yaml.
+      # The oldest Dart SDK the dependencies resolve on (crypto ^3.0.6 needs
+      # 3.4; environment.sdk keeps 2.x's '>=2.18.6' so the release is not a
+      # constraint change).
       - name: Setup Dart
         uses: dart-lang/setup-dart@v1
         with:
@@ -158,7 +174,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      # Keep in sync with environment.flutter in packages/flutter_sdk/pubspec.yaml.
+      # The oldest Flutter whose Dart SDK (3.4) the dependencies resolve on.
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
         with:

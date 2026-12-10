@@ -20,6 +20,7 @@ class ContextCounters {
   static int assignmentLookups = 0;
 
   static int holdoutSetComparisons = 0;
+
   static int switchbackPeriodLookups = 0;
 
   static int switchbackServingResolutions = 0;
@@ -27,6 +28,10 @@ class ContextCounters {
   static int slowAssignmentLookups = 0;
 
   static int keyOrderScans = 0;
+
+  static int ruleEvaluations = 0;
+
+  static int modelFieldProbes = 0;
 
   static void reset() {
     attributesMapBuilds = 0;
@@ -42,5 +47,7 @@ class ContextCounters {
     switchbackServingResolutions = 0;
     slowAssignmentLookups = 0;
     keyOrderScans = 0;
+    ruleEvaluations = 0;
+    modelFieldProbes = 0;
   }
 }

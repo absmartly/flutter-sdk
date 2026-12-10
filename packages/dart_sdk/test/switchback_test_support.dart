@@ -111,19 +111,6 @@ class CountingJsonExpr extends JsonExpr {
 }
 
 // Counts assignment-rule evaluations.
-class CountingAudienceMatcher extends AudienceMatcher {
-  CountingAudienceMatcher() : super(DefaultAudienceDeserializer());
-
-  int ruleEvaluations = 0;
-
-  @override
-  RuleAction? evaluateParsedRules(
-      List rules, String? environmentName, Map<String, dynamic>? attributes) {
-    ruleEvaluations++;
-    return super.evaluateParsedRules(rules, environmentName, attributes);
-  }
-}
-
 Experiment switchback(int id, String name, int armCount, int periodMs) {
   return Experiment(
     id: id,
@@ -215,7 +202,7 @@ class Harness {
       String? application,
       String? environment}) async {
     final ContextConfig config = ContextConfig.create()..setPublishDelay(-1);
-    config.setUnits(units ?? {unitType: uid});
+    config.setUnitValues(units ?? {unitType: uid});
     final Context context = Context.create(
         clock,
         config,

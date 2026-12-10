@@ -77,20 +77,26 @@ enum ParityBranch {
       case strictMismatch:
         experiment.audience = strictGoldAudience;
         experiment.audienceStrict = true;
+        break;
       case strictMismatchOverFullOn:
         experiment.audience = strictGoldAudience;
         experiment.audienceStrict = true;
         experiment.fullOnVariant = 2;
+        break;
       case strictMismatchOverTrafficMiss:
         experiment.audience = strictGoldAudience;
         experiment.audienceStrict = true;
         experiment.trafficSplit = [1.0, 0.0];
+        break;
       case nonStrictMismatch:
         experiment.audience = strictGoldAudience;
+        break;
       case fullOn:
         experiment.fullOnVariant = 2;
+        break;
       case trafficMiss:
         experiment.trafficSplit = [1.0, 0.0];
+        break;
       default:
         break;
     }
@@ -1386,19 +1392,20 @@ void main() {
   // An ineligible or absent switchback slot never consulted its rules, so
   // neither a set attribute nor a rules refresh re-evaluates them.
   test('rulesAreNotReevaluatedForAnIneligibleOrAbsentSlot', () async {
-    final matcher = CountingAudienceMatcher();
+    ContextCounters.reset();
     final ineligible = switchback(1, 'exp_ineligible', 2, hour)
       ..assignmentRules = assignVariant1
       ..switchbackClusterValues = ['other-store'];
     final absent = switchback(2, 'exp_absent', 2, hour)
       ..assignmentRules = assignVariant1
       ..switchbackClusters = {'device_id': clusterPath};
-    final context =
-        await h.create(dataOf([ineligible, absent]), audienceMatcher: matcher);
+    final context = await h.create(
+      dataOf([ineligible, absent]),
+    );
     h.clock.now = anchor + 10;
     expect(context.getTreatment('exp_ineligible'), 0);
     expect(context.getTreatment('exp_absent'), 0);
-    expect(matcher.ruleEvaluations, 0);
+    expect(ContextCounters.ruleEvaluations, 0);
 
     context.setAttribute('x', 1);
     const changed =
@@ -1414,7 +1421,7 @@ void main() {
 
     expect(context.getTreatment('exp_ineligible'), 0);
     expect(context.getTreatment('exp_absent'), 0);
-    expect(matcher.ruleEvaluations, 0);
+    expect(ContextCounters.ruleEvaluations, 0);
     expect(context.getPendingCount(), 0);
   });
 
@@ -1665,24 +1672,24 @@ void main() {
   // path evaluates the rules and rejects the slot, and the rebuild evaluates
   // them once more. Two evaluations, not three; current again, none.
   test('staleRuleTransitionEvaluatesTheRulesTwice', () async {
-    final matcher = CountingAudienceMatcher();
+    ContextCounters.reset();
     final context = await h.create(
-        dataOf([
-          sb(2, hour)
-            ..randomizationType = 'unit'
-            ..assignmentRules =
-                '{"rules":[{"type":"assign","environments":[],"conditions":{"and":[{"eq":[{"var":"country"},{"value":"US"}]}]},"variant":1}]}'
-        ]),
-        audienceMatcher: matcher);
+      dataOf([
+        sb(2, hour)
+          ..randomizationType = 'unit'
+          ..assignmentRules =
+              '{"rules":[{"type":"assign","environments":[],"conditions":{"and":[{"eq":[{"var":"country"},{"value":"US"}]}]},"variant":1}]}'
+      ]),
+    );
     context.peekTreatment('exp_sb');
-    expect(matcher.ruleEvaluations, 1);
+    expect(ContextCounters.ruleEvaluations, 1);
 
     context.setAttribute('country', 'US');
-    matcher.ruleEvaluations = 0;
+    ContextCounters.ruleEvaluations = 0;
     expect(context.peekTreatment('exp_sb'), 1);
-    expect(matcher.ruleEvaluations, 2);
+    expect(ContextCounters.ruleEvaluations, 2);
     expect(context.peekTreatment('exp_sb'), 1);
-    expect(matcher.ruleEvaluations, 2);
+    expect(ContextCounters.ruleEvaluations, 2);
   });
 
   // A pre-anchor switchback slot under the bare name is never served once a
@@ -1839,10 +1846,9 @@ void main() {
     expect(expected2Arms[0], isNot(expected2Arms[1]));
     h.clock.now = anchor + hour;
     h.clock.nextRead = anchor + hour - 1;
-    final (variant, variables) =
-        exposedTreatmentWithVariables(context, 'exp_sb');
-    expect(variant, expected2Arms[0]);
-    expect(variables, {'sb.arm': expected2Arms[0]});
+    final treatment = exposedTreatmentWithVariables(context, 'exp_sb');
+    expect(treatment.key, expected2Arms[0]);
+    expect(treatment.value, {'sb.arm': expected2Arms[0]});
     expect(await h.publishExposures(context),
         [exposure(1, 'exp_sb', expected2Arms[0], anchor + hour - 1)]);
   });

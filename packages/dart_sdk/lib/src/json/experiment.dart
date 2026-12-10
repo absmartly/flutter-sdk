@@ -4,6 +4,7 @@ import '../internal/whole_number.dart';
 
 import 'experiment_variant.dart';
 import 'experiment_application.dart';
+import '../internal/context_counters.dart';
 
 class CustomFieldValue {
   final String name;
@@ -48,11 +49,10 @@ class Experiment {
   late List<ExperimentVariant> variants;
   late bool audienceStrict;
   late String? audience;
-  late String? assignmentRules;
-  late List<CustomFieldValue>? customFieldValues;
+  String? _assignmentRules;
+  List<CustomFieldValue>? _customFieldValues;
   // Library-private, so classes implementing Experiment in other libraries
-  // are not required to declare them; read through [ExperimentHoldouts]. A
-  // field (unlike an Expando) travels with the object across isolates.
+  // are not required to declare them; read through [ExperimentHoldouts].
   List<int>? _holdoutIdList;
   String? _holdoutTypeValue;
   // The switchback fields, read through [ExperimentSwitchback]; null when the
@@ -75,8 +75,8 @@ class Experiment {
     required this.variants,
     required this.audienceStrict,
     required this.audience,
-    this.assignmentRules,
-    this.customFieldValues,
+    String? assignmentRules,
+    List<CustomFieldValue>? customFieldValues,
     List<int>? holdoutIds,
     String? holdoutType,
     String? randomizationType,
@@ -89,7 +89,9 @@ class Experiment {
     int? switchbackBurnOutDurationMs,
     String? switchbackDesignType,
     String? switchbackEstimand,
-  })  : _holdoutIdList = holdoutIds,
+  })  : _assignmentRules = assignmentRules,
+        _customFieldValues = customFieldValues,
+        _holdoutIdList = holdoutIds,
         _holdoutTypeValue = holdoutType {
     if (randomizationType != null ||
         switchbackClusters != null ||
@@ -134,9 +136,9 @@ class Experiment {
             const ListEquality().equals(variants, other.variants) &&
             audienceStrict == other.audienceStrict &&
             audience == other.audience &&
-            assignmentRules == other.assignmentRules &&
-            const ListEquality().equals(holdoutIds, other.holdoutIds) &&
-            holdoutType == other.holdoutType &&
+            _assignmentRules == other.assignmentRules &&
+            const ListEquality().equals(_holdoutIdList, other.holdoutIds) &&
+            _holdoutTypeValue == other.holdoutType &&
             randomizationType == other.randomizationType &&
             switchbackClustersEqual(
                 switchbackClusters, other.switchbackClusters) &&
@@ -189,7 +191,7 @@ class Experiment {
       fullOnVariant,
       audienceStrict,
       audience,
-      assignmentRules,
+      _assignmentRules,
       listEquality.hash(split),
       listEquality.hash(trafficSplit),
       listEquality.hash(applications),
@@ -224,7 +226,7 @@ class Experiment {
 
   @override
   String toString() {
-    return "ContextExperiment{id=$id, name='$name', unitType='$unitType', iteration=$iteration, seedHi=$seedHi, seedLo=$seedLo, split=$split, trafficSeedHi=$trafficSeedHi, trafficSeedLo=$trafficSeedLo, trafficSplit=$trafficSplit, fullOnVariant=$fullOnVariant, applications=$applications, variants=$variants, audienceStrict=$audienceStrict, audience='$audience', assignmentRules='$assignmentRules'${_switchbackFields?.isEmpty ?? true ? "" : ", randomizationType='$randomizationType', switchbackClusters=$switchbackClusters, switchbackClusterValues=$switchbackClusterValues, switchbackStartAt=$switchbackStartAt, switchbackPeriodMs=$switchbackPeriodMs, switchbackCarryoverDurationMs=$switchbackCarryoverDurationMs, switchbackBurnInDurationMs=$switchbackBurnInDurationMs, switchbackBurnOutDurationMs=$switchbackBurnOutDurationMs, switchbackDesignType='$switchbackDesignType', switchbackEstimand='$switchbackEstimand'"}}";
+    return "ContextExperiment{id=$id, name='$name', unitType='$unitType', iteration=$iteration, seedHi=$seedHi, seedLo=$seedLo, split=$split, trafficSeedHi=$trafficSeedHi, trafficSeedLo=$trafficSeedLo, trafficSplit=$trafficSplit, fullOnVariant=$fullOnVariant, applications=$applications, variants=$variants, audienceStrict=$audienceStrict, audience='$audience', assignmentRules='$_assignmentRules'${_switchbackFields?.isEmpty ?? true ? "" : ", randomizationType='$randomizationType', switchbackClusters=$switchbackClusters, switchbackClusterValues=$switchbackClusterValues, switchbackStartAt=$switchbackStartAt, switchbackPeriodMs=$switchbackPeriodMs, switchbackCarryoverDurationMs=$switchbackCarryoverDurationMs, switchbackBurnInDurationMs=$switchbackBurnInDurationMs, switchbackBurnOutDurationMs=$switchbackBurnOutDurationMs, switchbackDesignType='$switchbackDesignType', switchbackEstimand='$switchbackEstimand'"}}";
   }
 
   Experiment.fromMap(Map<String, dynamic> data) {
@@ -249,22 +251,15 @@ class Experiment {
 
     audienceStrict = data["audienceStrict"] ?? false;
     audience = data["audience"];
-    assignmentRules = _parseAssignmentRules(data["assignmentRules"]);
-    final rawCustomFields = data["customFieldValues"];
-    if (rawCustomFields != null) {
-      customFieldValues = (rawCustomFields as List)
-          .map((e) => CustomFieldValue.fromMap(e as Map<String, dynamic>))
-          .toList();
-    } else {
-      customFieldValues = null;
-    }
+    _assignmentRules = _parseAssignmentRules(data["assignmentRules"]);
+    _customFieldValues = _parseCustomFieldValues(data["customFieldValues"]);
     final rawHoldoutIds = data['holdoutIds'];
     if (rawHoldoutIds is List) {
-      holdoutIds = _parseHoldoutIds(rawHoldoutIds);
+      _holdoutIdList = _parseHoldoutIds(rawHoldoutIds);
     }
     final rawHoldoutType = data['holdoutType'];
     if (rawHoldoutType is String) {
-      holdoutType = rawHoldoutType;
+      _holdoutTypeValue = rawHoldoutType;
     }
     _switchbackFields = _SwitchbackFields.fromMap(data);
   }
@@ -278,6 +273,25 @@ class Experiment {
       }
     }
     return ids;
+  }
+
+  // 2.1 ignored customFieldValues, so a malformed field or entry must not fail
+  // the context: an entry that is not a name/value/type object of strings is
+  // skipped, and a value that is not a list means no custom fields.
+  static List<CustomFieldValue>? _parseCustomFieldValues(dynamic value) {
+    if (value is! List) {
+      return null;
+    }
+    final List<CustomFieldValue> fields = [];
+    for (final entry in value) {
+      if (entry is Map<String, dynamic> &&
+          entry['name'] is String &&
+          entry['value'] is String &&
+          entry['type'] is String) {
+        fields.add(CustomFieldValue.fromMap(entry));
+      }
+    }
+    return fields;
   }
 
   // The API sends assignmentRules as a JSON string. An object or array in its
@@ -333,9 +347,9 @@ class Experiment {
       "variants": variants,
       "audienceStrict": audienceStrict,
       "audience": audience,
-      if (assignmentRules != null) "assignmentRules": assignmentRules,
-      if (customFieldValues != null)
-        "customFieldValues": customFieldValues!.map((e) => e.toMap()).toList(),
+      if (_assignmentRules != null) "assignmentRules": _assignmentRules,
+      if (_customFieldValues != null)
+        "customFieldValues": _customFieldValues!.map((e) => e.toMap()).toList(),
       if (_holdoutIdList != null) 'holdoutIds': _holdoutIdList,
       if (_holdoutTypeValue != null) 'holdoutType': _holdoutTypeValue,
       ...?_switchbackFields?.toMap(),
@@ -343,48 +357,94 @@ class Experiment {
   }
 }
 
-// Holdout fields of a customer class that implements Experiment, which has no
-// private fields to hold them.
-final Expando<List<int>> _foreignHoldoutIds = Expando<List<int>>();
-final Expando<String> _foreignHoldoutTypes = Expando<String>();
+// Experiment is implementable by customers, so the fields added after 2.1 are
+// private: a public member would break `implements Experiment`. Private
+// fields, unlike an Expando, survive copying the object to another isolate
+// (prefetched data decoded in a worker). A class from another library that
+// implements Experiment has no such fields; its values live in an Expando.
+final Expando<String> _implAssignmentRules = Expando<String>();
+final Expando<List<CustomFieldValue>> _implCustomFieldValues =
+    Expando<List<CustomFieldValue>>();
+
+// Objects from another library that implements Experiment, which have no
+// private fields. Remembered per object (a type could be faked through an
+// overridden runtimeType), so each such object throws at most once.
+final Expando<bool> _foreignExperiments = Expando<bool>();
+
+bool _ownsExperimentFields(Experiment experiment) {
+  if (_foreignExperiments[experiment] == true) {
+    return false;
+  }
+  try {
+    experiment._assignmentRules;
+    return true;
+  } on NoSuchMethodError {
+    ContextCounters.modelFieldProbes++;
+    _foreignExperiments[experiment] = true;
+    return false;
+  }
+}
+
+/// The experiment's assignment rules (a JSON string) and custom field values.
+/// An extension rather than fields of [Experiment], so existing
+/// `implements Experiment` classes keep compiling.
+extension ExperimentFields on Experiment {
+  String? get assignmentRules => _ownsExperimentFields(this)
+      ? _assignmentRules
+      : _implAssignmentRules[this];
+
+  set assignmentRules(String? value) {
+    if (_ownsExperimentFields(this)) {
+      _assignmentRules = value;
+    } else {
+      _implAssignmentRules[this] = value;
+    }
+  }
+
+  List<CustomFieldValue>? get customFieldValues => _ownsExperimentFields(this)
+      ? _customFieldValues
+      : _implCustomFieldValues[this];
+
+  set customFieldValues(List<CustomFieldValue>? value) {
+    if (_ownsExperimentFields(this)) {
+      _customFieldValues = value;
+    } else {
+      _implCustomFieldValues[this] = value;
+    }
+  }
+}
+
+// Holdout fields of a class from another library that implements Experiment.
+final Expando<List<int>> _implHoldoutIds = Expando<List<int>>();
+final Expando<String> _implHoldoutTypes = Expando<String>();
 
 /// The holdout fields of an [Experiment]. An extension rather than members of
 /// [Experiment], so existing classes that implement it keep compiling.
 extension ExperimentHoldouts on Experiment {
   /// The ids of the holdouts (in the payload's `holdouts`) that cover this
   /// experiment. Null or empty when it is not covered.
-  List<int>? get holdoutIds {
-    try {
-      return _holdoutIdList;
-    } on NoSuchMethodError {
-      return _foreignHoldoutIds[this];
-    }
-  }
+  List<int>? get holdoutIds =>
+      _ownsExperimentFields(this) ? _holdoutIdList : _implHoldoutIds[this];
 
   set holdoutIds(List<int>? holdoutIds) {
-    try {
+    if (_ownsExperimentFields(this)) {
       _holdoutIdList = holdoutIds;
-    } on NoSuchMethodError {
-      _foreignHoldoutIds[this] = holdoutIds;
+    } else {
+      _implHoldoutIds[this] = holdoutIds;
     }
   }
 
   /// Set only on holdout entries sent in the legacy experiment shape
   /// (`"full"`, `"all_full_on"`). Informational: the SDK derives a holdout's
   /// arm count from its split.
-  String? get holdoutType {
-    try {
-      return _holdoutTypeValue;
-    } on NoSuchMethodError {
-      return _foreignHoldoutTypes[this];
-    }
-  }
+  String? get holdoutType =>
+      _ownsExperimentFields(this) ? _holdoutTypeValue : _implHoldoutTypes[this];
 
   set holdoutType(String? holdoutType) {
-    try {
+    if (_ownsExperimentFields(this)) {
       _holdoutTypeValue = holdoutType;
-    } on NoSuchMethodError {
-      _foreignHoldoutTypes[this] = holdoutType;
+    } else {
+      _implHoldoutTypes[this] = holdoutType;
     }
   }
 }

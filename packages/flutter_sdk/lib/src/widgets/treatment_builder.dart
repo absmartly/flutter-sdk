@@ -155,10 +155,10 @@ class _TreatmentBuilderState extends State<TreatmentBuilder> {
     try {
       // One resolution for both, so they always describe the same exposure
       // (a switchback's period can change between two reads).
-      final (int treatment, Map<String, dynamic> treatmentVariables) =
+      final MapEntry<int, Map<String, dynamic>> treatment =
           exposedTreatmentWithVariables(ctx, widget.name);
-      variant = treatment;
-      variables.addAll(treatmentVariables);
+      variant = treatment.key;
+      variables.addAll(treatment.value);
     } catch (error) {
       assert(() {
         debugPrint(

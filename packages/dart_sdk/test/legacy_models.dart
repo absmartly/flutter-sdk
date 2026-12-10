@@ -70,15 +70,6 @@ class LegacyExperiment implements Experiment {
   @override
   set audience(String? value) => _delegate.audience = value;
   @override
-  String? get assignmentRules => _delegate.assignmentRules;
-  @override
-  set assignmentRules(String? value) => _delegate.assignmentRules = value;
-  @override
-  List<CustomFieldValue>? get customFieldValues => _delegate.customFieldValues;
-  @override
-  set customFieldValues(List<CustomFieldValue>? value) =>
-      _delegate.customFieldValues = value;
-  @override
   Map<String, dynamic> toMap() => _delegate.toMap();
 }
 
