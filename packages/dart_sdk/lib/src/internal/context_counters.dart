@@ -21,6 +21,8 @@ class ContextCounters {
 
   static int holdoutSetComparisons = 0;
 
+  static int modelFieldProbes = 0;
+
   static void reset() {
     attributesMapBuilds = 0;
     ruleKeyBuilds = 0;
@@ -31,5 +33,6 @@ class ContextCounters {
     variableCandidateLookups = 0;
     assignmentLookups = 0;
     holdoutSetComparisons = 0;
+    modelFieldProbes = 0;
   }
 }
