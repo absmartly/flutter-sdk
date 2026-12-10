@@ -275,6 +275,11 @@ void main() {
     experiment.assignmentRules = '{}';
     expect(experiment.assignmentRules, '{}');
     expect(experiment.customFieldValues, isNull);
+    experiment.holdoutIds = [1];
+    expect(experiment.holdoutIds, [1]);
+    experiment.randomizationType = 'switchback';
+    expect(experiment.randomizationType, 'switchback');
+    expect(experiment.switchbackPeriodMs, isNull);
     expect(ContextCounters.modelFieldProbes, 2);
   });
 

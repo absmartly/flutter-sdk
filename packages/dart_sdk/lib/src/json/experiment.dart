@@ -586,21 +586,13 @@ final Expando<_SwitchbackFields> _foreignSwitchbackFields =
 /// randomized over clusters and time: see "Switchback experiments" in the
 /// README.
 extension ExperimentSwitchback on Experiment {
-  _SwitchbackFields? get _fields {
-    try {
-      return _switchbackFields;
-    } on NoSuchMethodError {
-      return _foreignSwitchbackFields[this];
-    }
-  }
+  _SwitchbackFields? get _fields => _ownsExperimentFields(this)
+      ? _switchbackFields
+      : _foreignSwitchbackFields[this];
 
-  _SwitchbackFields get _writableFields {
-    try {
-      return _switchbackFields ??= _SwitchbackFields();
-    } on NoSuchMethodError {
-      return _foreignSwitchbackFields[this] ??= _SwitchbackFields();
-    }
-  }
+  _SwitchbackFields get _writableFields => _ownsExperimentFields(this)
+      ? _switchbackFields ??= _SwitchbackFields()
+      : _foreignSwitchbackFields[this] ??= _SwitchbackFields();
 
   /// `"unit"` or `"switchback"`; null means a unit experiment.
   String? get randomizationType => _fields?.randomizationType;

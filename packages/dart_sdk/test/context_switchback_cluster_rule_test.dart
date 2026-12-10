@@ -278,6 +278,37 @@ void main() {
     }
   });
 
+  // A numeric serving unit is hashed as its JavaScript toFixed(0) string
+  // (125.75 as "126") for the traffic draw and a split rule, as for a unit
+  // experiment.
+  test('aNumericServingUnitIsHashedLikeItsHashInput', () async {
+    const key = 's-18';
+    final attributes = {'session_store': key, 'profile': store(key)};
+    for (final withRule in [false, true]) {
+      for (int trafficSeed = 0; trafficSeed < 6; ++trafficSeed) {
+        final results = <List<Object?>>[];
+        for (final Object uid in <Object>[125.75, '126']) {
+          experiment
+            ..trafficSplit = [0.5, 0.5]
+            ..trafficSeedLo = trafficSeed
+            ..assignmentRules = withRule
+                ? '{"rules":[{"type":"split","environments":[],"percentages":"34/33/33"}]}'
+                : null;
+          final assignment = (await sbc(attributes, {session: uid}))!;
+          results.add([
+            assignment.unit,
+            assignment.eligible,
+            assignment.variant,
+            assignment.ruleOverride,
+            [for (final e in assignment.exposures) e.variant],
+          ]);
+        }
+        expect(results[0], results[1],
+            reason: 'rule $withRule, traffic seed $trafficSeed');
+      }
+    }
+  });
+
   test('oneMatchingUnitServesItsValue', () async {
     final assignment = (await sbc({'profile': store('s-17')}, {user: 'u1'}))!;
     expect(assignment.eligible, isTrue);

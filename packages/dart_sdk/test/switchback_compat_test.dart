@@ -98,10 +98,19 @@ void main() {
     final json = jsonDecode(
             utf8.decode(await getResourceBytes('switchback_context.json')))
         as Map<String, dynamic>;
-    final copied = await Isolate.run(() => ContextData.fromMap(json));
-    expect(copied.experiments.first.switchbackClusters!.keys,
-        ['store_id', 'device_id']);
-    expect(copied.experiments.first.switchbackPeriodMs, 3600000);
+    // Isolate.spawn rather than Isolate.run, which needs Dart 2.19.
+    final port = ReceivePort();
+    try {
+      await Isolate.spawn(
+          (SendPort reply) => reply.send(ContextData.fromMap(json)),
+          port.sendPort);
+      final copied = await port.first as ContextData;
+      expect(copied.experiments.first.switchbackClusters!.keys,
+          ['store_id', 'device_id']);
+      expect(copied.experiments.first.switchbackPeriodMs, 3600000);
+    } finally {
+      port.close();
+    }
   });
 
   // Unit experiments carrying every switchback field, unknown future fields

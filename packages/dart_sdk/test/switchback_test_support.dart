@@ -110,7 +110,6 @@ class CountingJsonExpr extends JsonExpr {
   }
 }
 
-// Counts assignment-rule evaluations.
 Experiment switchback(int id, String name, int armCount, int periodMs) {
   return Experiment(
     id: id,
