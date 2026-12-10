@@ -1,6 +1,6 @@
 ## 3.0.0 (unreleased)
 
-Applies to `absmartly_dart` and `absmartly_sdk`.
+Applies to `absmartly_dart` and `absmartly_sdk`. No API is removed or changed: code written for 2.2.0 keeps compiling. The behaviour changes are listed below.
 
 ### Changed
 - **Switchback experiments change assignment.** Earlier releases served a switchback experiment as a sticky unit experiment on its `unitType`. After upgrading, its units get the cluster schedule's variant for the current period, and a unit without a cluster value gets control with no exposure.

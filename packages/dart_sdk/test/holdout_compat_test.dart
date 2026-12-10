@@ -122,11 +122,20 @@ void main() {
     final json =
         jsonDecode(utf8.decode(await getResourceBytes('holdouts_context.json')))
             as Map<String, dynamic>;
-    final copied = await Isolate.run(() => ContextData.fromMap(json));
+    // Isolate.spawn rather than Isolate.run, which needs Dart 2.19.
+    final port = ReceivePort();
+    try {
+      await Isolate.spawn(
+          (SendPort reply) => reply.send(ContextData.fromMap(json)),
+          port.sendPort);
+      final copied = await port.first as ContextData;
 
-    expect(copied.holdouts.map((h) => h.id), [11, 12]);
-    expect(copied.experiments.single.holdoutIds, [11]);
-    expect(copied.holdouts.first.holdoutType, 'full');
+      expect(copied.holdouts.map((h) => h.id), [11, 12]);
+      expect(copied.experiments.single.holdoutIds, [11]);
+      expect(copied.holdouts.first.holdoutType, 'full');
+    } finally {
+      port.close();
+    }
   });
 
   test('holdout fields of a customer implementation are kept', () {
