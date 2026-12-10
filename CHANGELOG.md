@@ -1,6 +1,6 @@
 ## 3.0.0 (unreleased)
 
-Applies to `absmartly_dart` and `absmartly_sdk`.
+Applies to `absmartly_dart` and `absmartly_sdk`. No API is removed or changed: code written for 2.2.0 keeps compiling. The behaviour changes are listed below.
 
 ### Added
 - **Holdouts.** Experiments covered by a holdout (the payload's top-level `holdouts` and each experiment's `holdoutIds`) are resolved as in the JavaScript SDK. A held-out unit gets variant 0 and no exposure for the covered experiment, and each holdout publishes its own exposure once per unit type. 2-arm and 3-arm holdouts are supported; the arm count comes from the holdout's split. `setOverride` and a matching assignment rule win over a holdout. A variable key that a holdout covers through any of its experiments is read as in the JavaScript SDK: every experiment checked is exposed, only one defining the key wins, and otherwise the first held-out experiment's control value applies. Keys no holdout covers read as before. A holdout id or holdout integer field outside ±(2^53 − 1) is dropped like any other malformed value. Malformed holdout entries are dropped rather than coerced: a string id is ignored, and a holdout without a `name` publishes an empty name. Payloads without holdouts publish the same bytes as before and never resolve a holdout; a cached treatment read adds one reference comparison and a variable read one emptiness check.

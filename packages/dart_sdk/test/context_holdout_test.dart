@@ -658,6 +658,34 @@ void main() {
     expect(context.peekTreatment('exp_holdout_override'), 3);
   });
 
+  // A numeric UID is hashed as its JavaScript toFixed(0) string, for the
+  // holdout arm as for the experiment (125.75 as "126").
+  test('aNumericUnitIsHeldOutLikeItsHashInput', () async {
+    for (int seedLo = 0; seedLo < 8; seedLo++) {
+      final data = () => contextDataOf([
+            newHoldout(11, 'holdout_a', holdoutASeedHi, seedLo,
+                split: [0.5, 0.5])
+          ], [
+            newExperiment(1, 'exp_numeric', holdoutIds: [11])
+          ]);
+      final results = <List<Object>>[];
+      for (final Object unit in <Object>[125.75, '126']) {
+        publisher.events.clear();
+        final context = await readyWith(
+            ContextConfig.create()..setUnit(unitType, unit), data());
+        final int treatment = context.getTreatment('exp_numeric');
+        final event = await publish(context);
+        results.add([
+          treatment,
+          event.exposures.map((e) => '${e.name}:${e.variant}').toList(),
+          event.units.single.uid,
+        ]);
+      }
+      expect(results[0], results[1], reason: 'seedLo $seedLo');
+      expect(results[0][2], String.fromCharCodes(Hashing.hashUnit('126')));
+    }
+  });
+
   test(
       'getTreatmentOnOverriddenExperimentTriggersApplicableHoldoutExposureBothArms',
       () async {
