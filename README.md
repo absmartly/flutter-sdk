@@ -30,14 +30,14 @@ Add the following to your `pubspec.yaml`:
 
 ```yaml
 dependencies:
-  absmartly_sdk: ^2.2.0
+  absmartly_sdk: ^3.0.0
 ```
 
 ### Dart SDK (pure Dart, no Flutter dependency)
 
 ```yaml
 dependencies:
-  absmartly_dart: ^2.2.0
+  absmartly_dart: ^3.0.0
 ```
 
 Then run:
