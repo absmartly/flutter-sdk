@@ -137,6 +137,33 @@ class NestedPublisher extends RecordingPublisher {
   }
 }
 
+// Leaves the nested batch in flight after the outer batch completes, then
+// fails it once so an app-side close must wait and retry it.
+class NestedPendingPublisher extends RecordingPublisher {
+  NestedPendingPublisher(this.context);
+
+  final Context Function() context;
+  final Completer<void> outer = Completer<void>();
+  final Completer<void> nested = Completer<void>();
+  int calls = 0;
+
+  @override
+  Completer<void> publish(Context context, PublishEvent event) {
+    events.add(event);
+    calls++;
+    if (calls == 1) {
+      final Context outerContext = this.context();
+      outerContext.getTreatment('exp_two');
+      outerContext.publish().catchError((_) {});
+      return outer;
+    }
+    if (calls == 2) {
+      return nested;
+    }
+    return Completer<void>()..complete();
+  }
+}
+
 class QueuedDataProvider implements ContextDataProvider {
   ContextData? next;
 
@@ -2387,6 +2414,33 @@ void main() {
 
       expect(throwing.calls, 2);
       expect(context.isClosed(), isTrue);
+    });
+
+    test('app-side close waits for a nested batch and retries its failure',
+        () async {
+      late Context context;
+      final nested = NestedPendingPublisher(() => context);
+      publisher = nested;
+      context = await ready(contextDataOf([], [
+        newExperiment(1, 'exp_one'),
+        newExperiment(2, 'exp_two'),
+      ]));
+      context.getTreatment('exp_one');
+
+      final publishing = context.publish();
+      nested.outer.complete();
+      await publishing;
+      final closing = context.close();
+      await Future<void>.delayed(Duration.zero);
+      expect(context.isClosed(), isFalse);
+      nested.nested.completeError(Exception('nested delivery failed'));
+      await closing.timeout(const Duration(seconds: 2));
+
+      expect(context.isClosed(), isTrue);
+      expect(context.getPendingCount(), 0);
+      expect(nested.calls, 3);
+      expect(nested.events.expand((event) => event.exposures).map((e) => e.id),
+          [1, 2, 2]);
     });
 
     test('a nested publish leaves the outer publisher able to close', () async {

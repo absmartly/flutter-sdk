@@ -558,7 +558,7 @@ class Context {
 
     // A flush may be in flight with the queue already drained, so only take
     // the fast path when nothing is pending and nothing is being published.
-    if (pendingCount_ == 0 && _flushFuture == null && !_publisherRunning) {
+    if (pendingCount_ == 0 && _inFlightFlushes.isEmpty && !_publisherRunning) {
       closed_ = true;
       logEvent(EventType.close, null);
       return Future.value();
@@ -574,8 +574,18 @@ class Context {
     // which may itself wait for close() (JS context.ts _flush). It settles one
     // microtask later than JS, so a read still in progress is drained too.
     final bool fromPublisher = _publisherRunning;
-    Future<void> drain() => (fromPublisher ? _flushBatch() : flush())
-        .then((_) => pendingCount_ > 0 ? drain() : null);
+    Future<void> drain() {
+      if (fromPublisher) {
+        return _flushBatch().then((_) => pendingCount_ > 0 ? drain() : null);
+      }
+      final List<Future<void>> inFlight = List.of(_inFlightFlushes);
+      if (inFlight.isNotEmpty) {
+        return Future.wait(
+                inFlight.map((future) => future.then((_) {}, onError: (_) {})))
+            .then((_) => drain());
+      }
+      return flush().then((_) => pendingCount_ > 0 ? drain() : null);
+    }
 
     drain().then((_) {
       closing_ = false;
@@ -602,8 +612,6 @@ class Context {
 
     // One publish at a time: a second caller waits for the in-flight one and
     // then flushes whatever was queued meanwhile (JS context.ts _flushPromise).
-    // Called from inside the publisher, it does not wait for that publish,
-    // which may itself wait for this one (JS context.ts _flush).
     final Future<void>? inFlight = _flushFuture;
     if (inFlight != null && !_publisherRunning) {
       return inFlight.then((_) => flush(), onError: (_) => flush());
@@ -638,12 +646,13 @@ class Context {
     final Completer<void> result = Completer<void>();
     // Recorded before the publisher runs: an error logger that retries from
     // restore() then waits for this flush, and close() waits for the retry.
-    // A publish made from inside the publisher keeps the outer one recorded.
     final Future<void> future = result.future;
     if (!_publisherRunning) {
       _flushFuture = future;
     }
+    _inFlightFlushes.add(future);
     future.then((_) {}, onError: (_) {}).whenComplete(() {
+      _inFlightFlushes.remove(future);
       if (identical(_flushFuture, future)) {
         _flushFuture = null;
       }
@@ -1394,6 +1403,7 @@ class Context {
   Completer<void>? closingFuture_;
   Completer<void>? refreshFuture_;
   Future<void>? _flushFuture;
+  final Set<Future<void>> _inFlightFlushes = <Future<void>>{};
   Timer? timeout_;
   Timer? refreshTimer_;
 }

@@ -17,6 +17,7 @@ List<bool> _appExtensions(Context context, Client client,
       ABSmartlyConfigContextPublisher(config).appHelper,
       ExperimentFields(experiment).appHelper,
       ExposureRuleOverride(exposure).appHelper,
+      ContextData().holdouts.isNotEmpty,
     ];
 
 void main() {
@@ -27,6 +28,7 @@ void main() {
     expect(ABSmartly(), isA<ABSmartly>());
     expect(SdkVersion(), isA<SdkVersion>());
     expect(CustomFieldValue(), isA<CustomFieldValue>());
+    expect(ContextData().holdouts, [42]);
 
     expect(ABSmartlyConfig.create(), isA<ABSmartlyConfig>());
     expect(<Type>[
