@@ -41,16 +41,12 @@ class ContextData {
 
     final rawHoldouts = data['holdouts'];
     if (rawHoldouts is List) {
-      // A malformed entry is dropped on its own, like an entry the SDK cannot
-      // serve; it never fails the context.
       final List<ContextHoldout> holdouts = [];
       for (final entry in rawHoldouts) {
         if (entry is Map<String, dynamic>) {
           try {
             holdouts.add(ContextHoldout.fromMap(entry));
-          } on FormatException {
-            // skipped
-          }
+          } on FormatException {}
         }
       }
       this.holdouts = holdouts;

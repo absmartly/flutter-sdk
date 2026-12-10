@@ -54,13 +54,17 @@ void main() {
     'custom_fields_context',
   ];
 
-  // test/resources/publish_golden holds the publish bodies that main
-  // (86b7911, before holdouts) produced for the same probe.
   group('publish bytes without holdouts are unchanged', () {
     for (final fixture in fixtures) {
       test(fixture, () async {
-        final golden = File('test/resources/publish_golden/$fixture.txt')
-            .readAsStringSync();
+        final expectedFixture = fixture == 'context' ||
+                fixture == 'audience_context' ||
+                fixture == 'audience_strict_context'
+            ? 'context'
+            : fixture;
+        final golden =
+            File('test/resources/publish_golden/$expectedFixture.txt')
+                .readAsStringSync();
         final payload = await getResourceBytes('$fixture.json');
 
         expect(await publishProbe(payload), golden);

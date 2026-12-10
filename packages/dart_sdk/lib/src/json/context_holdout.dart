@@ -37,7 +37,7 @@ class ContextHoldout {
   /// split); a missing name reads as "" and a missing iteration or seed as 0.
   /// Throws a [FormatException] when `id` or `split` is missing or malformed.
   ContextHoldout.fromMap(Map<String, dynamic> data) {
-    final int? id = _int(data['id']);
+    final int? id = wholeNumber(data['id']);
     if (id == null) {
       throw FormatException('Invalid holdout id: ${data['id']}');
     }
@@ -46,9 +46,9 @@ class ContextHoldout {
     this.name = name is String ? name : '';
     final unitType = data['unitType'];
     this.unitType = unitType is String ? unitType : null;
-    iteration = _int(data['iteration']) ?? 0;
-    seedHi = _int(data['seedHi']) ?? 0;
-    seedLo = _int(data['seedLo']) ?? 0;
+    iteration = wholeNumber(data['iteration']) ?? 0;
+    seedHi = wholeNumber(data['seedHi']) ?? 0;
+    seedLo = wholeNumber(data['seedLo']) ?? 0;
     final split = data['split'];
     if (split is! List) {
       throw FormatException('Invalid holdout split: $split');
@@ -63,8 +63,6 @@ class ContextHoldout {
     final holdoutType = data['holdoutType'];
     this.holdoutType = holdoutType is String ? holdoutType : null;
   }
-
-  static int? _int(dynamic value) => wholeNumber(value);
 
   Map<String, dynamic> toMap() {
     return {

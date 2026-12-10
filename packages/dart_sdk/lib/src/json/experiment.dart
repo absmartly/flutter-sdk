@@ -414,12 +414,9 @@ extension ExperimentFields on Experiment {
   }
 }
 
-// Holdout fields of a class from another library that implements Experiment.
 final Expando<List<int>> _implHoldoutIds = Expando<List<int>>();
 final Expando<String> _implHoldoutTypes = Expando<String>();
 
-/// The holdout fields of an [Experiment]. An extension rather than members of
-/// [Experiment], so existing classes that implement it keep compiling.
 extension ExperimentHoldouts on Experiment {
   /// The ids of the holdouts (in the payload's `holdouts`) that cover this
   /// experiment. Null or empty when it is not covered.
