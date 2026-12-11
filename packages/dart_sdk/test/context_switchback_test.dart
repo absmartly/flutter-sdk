@@ -2,7 +2,17 @@
 // names are kept so each case can be traced back. The concurrency and
 // lock-deadlock cases have no Dart counterpart: a Context is used from one
 // isolate and resolves synchronously.
+import 'dart:async';
+
+import 'package:absmartly_dart/src/audience_matcher.dart';
 import 'package:absmartly_dart/src/context.dart';
+import 'package:absmartly_dart/src/context_config.dart';
+import 'package:absmartly_dart/src/context_data_provider.dart';
+import 'package:absmartly_dart/src/context_event_logger.dart';
+import 'package:absmartly_dart/src/context_publisher.dart';
+import 'package:absmartly_dart/src/default_audience_deserializer.dart';
+import 'package:absmartly_dart/src/default_variable_parser.dart';
+import 'package:absmartly_dart/src/java/time/clock.dart';
 import 'package:absmartly_dart/src/internal/context_counters.dart';
 import 'package:absmartly_dart/src/internal/hashing/hashing.dart';
 import 'package:absmartly_dart/src/internal/variant_assigner.dart';
@@ -1854,29 +1864,72 @@ void main() {
   });
 
   // A logger that reads again during the exposure event resolves at a later
-  // clock reading; the pair still comes from the resolution that exposed.
-  for (final reentry in ['getTreatment', 'exposedTreatmentWithVariables']) {
-    test('aTreatmentAndItsVariablesComeFromOnePeriodWhenTheLoggerCalls$reentry',
-        () async {
-      final context = await h.create(dataOf([sb(2, hour)]));
-      var reentered = false;
-      h.capture.onExposure = (ctx, exposure) {
-        if (reentered) {
-          return;
-        }
-        reentered = true;
-        h.clock.nextRead = anchor + hour;
-        if (reentry == 'getTreatment') {
-          ctx.getTreatment('exp_sb');
-        } else {
-          exposedTreatmentWithVariables(ctx, 'exp_sb');
-        }
-      };
-      h.clock.now = anchor + hour;
-      h.clock.nextRead = anchor + hour - 1;
-      final treatment = exposedTreatmentWithVariables(context, 'exp_sb');
-      expect(treatment.key, expected2Arms[0]);
-      expect(treatment.value, {'sb.arm': expected2Arms[0]});
-    });
+  // clock reading; the pair still comes from the read that returned the
+  // variant. 'second read' is a subclass whose getTreatment reads twice and
+  // returns the second read, which lands in the next period.
+  for (final shape in ['base', 'second read']) {
+    for (final reentry in [
+      'none',
+      'getTreatment',
+      'exposedTreatmentWithVariables'
+    ]) {
+      test(
+          'aTreatmentAndItsVariablesComeFromOneRead ($shape, logger: $reentry)',
+          () async {
+        final context = await h.create(dataOf([sb(2, hour)]),
+            subclass: shape == 'base'
+                ? null
+                : (clock, config, data, provider, publisher, logger) =>
+                    _SecondReadContext(
+                        clock, config, data, provider, publisher, logger));
+        var reentered = false;
+        h.capture.onExposure = (ctx, exposure) {
+          if (reentry == 'none' || reentered) {
+            return;
+          }
+          reentered = true;
+          // The logger's read lands in a later period than the one exposed.
+          h.clock.nextRead = anchor + 2 * hour;
+          if (reentry == 'getTreatment') {
+            ctx.getTreatment('exp_sb');
+          } else {
+            exposedTreatmentWithVariables(ctx, 'exp_sb');
+          }
+        };
+        h.clock.now = anchor + hour;
+        h.clock.nextRead = anchor + hour - 1;
+        final treatment = exposedTreatmentWithVariables(context, 'exp_sb');
+        final int expected =
+            shape == 'base' ? expected2Arms[0] : expected2Arms[1];
+        expect(treatment.key, expected);
+        expect(treatment.value, {'sb.arm': expected});
+      });
+    }
+  }
+}
+
+// Reads its own experiment through the SDK twice and returns the second read.
+class _SecondReadContext extends Context {
+  _SecondReadContext(
+      Clock clock,
+      ContextConfig config,
+      ContextData data,
+      ContextDataProvider provider,
+      ContextPublisher publisher,
+      ContextEventLogger logger)
+      : super(
+            clock,
+            config,
+            Completer<ContextData>()..complete(data),
+            provider,
+            publisher,
+            DefaultVariableParser(),
+            AudienceMatcher(DefaultAudienceDeserializer()),
+            logger);
+
+  @override
+  int getTreatment(String experimentName) {
+    super.getTreatment(experimentName);
+    return super.getTreatment(experimentName);
   }
 }

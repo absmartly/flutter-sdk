@@ -201,20 +201,30 @@ class Harness {
       Map<String, dynamic>? attributes,
       bool clusterAttribute = true,
       String? application,
-      String? environment}) async {
+      String? environment,
+      Context Function(
+              Clock clock,
+              ContextConfig config,
+              ContextData data,
+              ContextDataProvider provider,
+              ContextPublisher publisher,
+              ContextEventLogger logger)?
+          subclass}) async {
     final ContextConfig config = ContextConfig.create()..setPublishDelay(-1);
     config.setUnitValues(units ?? {unitType: uid});
-    final Context context = Context.create(
-        clock,
-        config,
-        Completer<ContextData>()..complete(data),
-        dataProvider,
-        publisher,
-        DefaultVariableParser(),
-        AudienceMatcher(DefaultAudienceDeserializer()),
-        capture,
-        application: application,
-        environment: environment);
+    final Context context = subclass != null
+        ? subclass(clock, config, data, dataProvider, publisher, capture)
+        : Context.create(
+            clock,
+            config,
+            Completer<ContextData>()..complete(data),
+            dataProvider,
+            publisher,
+            DefaultVariableParser(),
+            AudienceMatcher(DefaultAudienceDeserializer()),
+            capture,
+            application: application,
+            environment: environment);
     if (clusterAttribute) {
       context.setAttribute(clusterPath, clusterKey);
     }

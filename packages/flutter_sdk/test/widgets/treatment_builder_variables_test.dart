@@ -91,6 +91,20 @@ class _TwoReadContext extends _InheritingContext {
   }
 }
 
+// Reads its own experiment through the SDK twice and returns the second
+// read; the test's clock crosses a period boundary between them.
+class _SecondReadContext extends _InheritingContext {
+  _SecondReadContext(Clock clock, ContextConfig config, ContextData data,
+      ContextPublisher publisher)
+      : super(clock, config, data, publisher);
+
+  @override
+  int getTreatment(String experimentName) {
+    super.getTreatment(experimentName);
+    return super.getTreatment(experimentName);
+  }
+}
+
 // A customer subclass that overrides getTreatment.
 class _OverridingContext extends Context {
   _OverridingContext(ContextData data)
@@ -143,7 +157,7 @@ void main() {
     expect(find.text('1'), findsOneWidget);
     expect(captured, equals({'price': 20}));
   });
-  for (final kind in ['base', 'inheriting', 'two reads']) {
+  for (final kind in ['base', 'inheriting', 'two reads', 'second read']) {
     testWidgets(
         'TreatmentBuilder pairs variant and variables at a period boundary'
         '${kind == 'base' ? '' : ' for a $kind Context subclass'}',
@@ -173,20 +187,24 @@ void main() {
           ? _InheritingContext(clock, config, data, publisher)
           : kind == 'two reads'
               ? _TwoReadContext(clock, config, data, publisher)
-              : Context.create(
-                  clock,
-                  config,
-                  Completer<ContextData>()..complete(data),
-                  _DataProvider(),
-                  publisher,
-                  DefaultVariableParser(),
-                  AudienceMatcher(DefaultAudienceDeserializer()),
-                  null);
+              : kind == 'second read'
+                  ? _SecondReadContext(clock, config, data, publisher)
+                  : Context.create(
+                      clock,
+                      config,
+                      Completer<ContextData>()..complete(data),
+                      _DataProvider(),
+                      publisher,
+                      DefaultVariableParser(),
+                      AudienceMatcher(DefaultAudienceDeserializer()),
+                      null);
       context.setAttribute('city', 'store-42');
       await context.waitUntilReady();
       clock.now = _BoundaryClock.anchor + _BoundaryClock.hour;
       if (kind == 'two reads') {
         clock.reads.addAll([clock.now - 1, clock.now - 1]);
+      } else if (kind == 'second read') {
+        clock.reads.add(clock.now - 1);
       } else {
         clock.nextRead = clock.now - 1;
       }
@@ -211,14 +229,15 @@ void main() {
         ),
       ));
       await tester.pump();
-      expect(renderedVariant, 0);
-      expect(renderedVariables, {'price': 0});
+      // The second read lands in the next period, whose variant is 1.
+      expect(renderedVariant, kind == 'second read' ? 1 : 0);
+      expect(renderedVariables, {'price': renderedVariant});
       await context.publish();
       expect(
           publisher.events.single.exposures
-              .firstWhere((exposure) => exposure.name == 'sb')
-              .variant,
-          renderedVariant);
+              .where((exposure) => exposure.name == 'sb')
+              .map((exposure) => exposure.variant),
+          contains(renderedVariant));
     });
   }
   testWidgets(

@@ -305,16 +305,12 @@ class Context {
 
     final Assignment assignment = getAssignment(experimentName);
 
-    // Captured before the exposure is logged, so a logger that reads again
-    // cannot take its place.
-    if (_capturingTreatment &&
-        _capturedTreatment == null &&
-        assignment.name == _capturingName) {
-      _capturedTreatment = assignment;
-    }
-
     if (!assignment.exposed) {
       _triggerExposures(assignment);
+    }
+
+    if (_capturingName == experimentName) {
+      _capturedTreatments.add(assignment);
     }
 
     return assignment.variant;
@@ -1996,10 +1992,10 @@ class Context {
   Completer<void>? closingFuture_;
   Completer<void>? refreshFuture_;
   final Set<Future<void>> _inFlightFlushes = <Future<void>>{};
-  // Set while exposedTreatmentWithVariables reads through getTreatment.
-  bool _capturingTreatment = false;
+  // While exposedTreatmentWithVariables reads through getTreatment: the
+  // experiment it reads and the assignments getTreatment resolved for it.
   String? _capturingName;
-  Assignment? _capturedTreatment;
+  List<Assignment> _capturedTreatments = const [];
   int _nestedFailures = 0;
   Object? _nestedError;
   int _nestedSends = 0;
@@ -2288,8 +2284,12 @@ MapEntry<int, Map<String, dynamic>> exposedTreatmentWithVariables(
   final _Capture? outer = _startCapture(context, experimentName);
   try {
     final int variant = context.getTreatment(experimentName);
-    final Assignment? resolved =
-        outer != null ? context._capturedTreatment : null;
+    // The variables of a read that resolved the variant returned, so the pair
+    // is consistent however many reads an override or a logger makes.
+    final Assignment? resolved = outer == null
+        ? null
+        : context._capturedTreatments
+            .lastWhereOrNull((assignment) => assignment.variant == variant);
     return MapEntry(
         variant,
         resolved != null
@@ -2297,9 +2297,8 @@ MapEntry<int, Map<String, dynamic>> exposedTreatmentWithVariables(
             : context.getAssignment(experimentName).variables);
   } finally {
     if (outer != null) {
-      context._capturingTreatment = outer.capturing;
       context._capturingName = outer.name;
-      context._capturedTreatment = outer.captured;
+      context._capturedTreatments = outer.captured;
     }
   }
 }
@@ -2307,23 +2306,21 @@ MapEntry<int, Map<String, dynamic>> exposedTreatmentWithVariables(
 // The capture state of an enclosing exposedTreatmentWithVariables call (one
 // made by a logger during a read), restored when the inner call ends.
 class _Capture {
-  _Capture(this.capturing, this.name, this.captured);
+  _Capture(this.name, this.captured);
 
-  final bool capturing;
   final String? name;
-  final Assignment? captured;
+  final List<Assignment> captured;
 }
 
-// Starts capturing the first resolution of [experimentName] and returns the
-// state it replaced, or null when [context] has no capture fields (a class
-// that implements Context in another library).
+// Starts recording the reads of [experimentName] and returns the state it
+// replaced, or null when [context] has no capture fields (a class that
+// implements Context in another library).
 _Capture? _startCapture(final Context context, final String experimentName) {
   try {
-    final _Capture outer = _Capture(context._capturingTreatment,
-        context._capturingName, context._capturedTreatment);
-    context._capturingTreatment = true;
+    final _Capture outer =
+        _Capture(context._capturingName, context._capturedTreatments);
     context._capturingName = experimentName;
-    context._capturedTreatment = null;
+    context._capturedTreatments = [];
     return outer;
   } on NoSuchMethodError {
     return null;
