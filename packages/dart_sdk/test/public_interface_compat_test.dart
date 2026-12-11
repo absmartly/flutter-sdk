@@ -273,25 +273,41 @@ void main() {
     expect(exposure.ruleOverride, isTrue);
     expect(ContextCounters.modelFieldProbes, 1);
 
-    // Each accessor alone, on a fresh object, probes the private field once
-    // through the shared probe, however often it is used. One that probes on
-    // its own (a per-access try/catch) records no probe and fails here, even
-    // when another accessor's probe has already registered the object.
+    // Each accessor alone, used twice on a fresh object, probes the private
+    // field once through the shared probe. One that probes on its own (a
+    // per-access try/catch) records no probe and fails here. The switchback
+    // getters share _fields and its setters _writableFields.
     final accessors = <String, void Function(Experiment)>{
-      'rules read': (experiment) {
+      'assignmentRules read': (experiment) {
         expect(experiment.assignmentRules, isNull);
+        expect(experiment.assignmentRules, isNull);
+      },
+      'assignmentRules write': (experiment) {
+        experiment.assignmentRules = '{}';
+        experiment.assignmentRules = '{}';
+      },
+      'customFieldValues read': (experiment) {
+        expect(experiment.customFieldValues, isNull);
         expect(experiment.customFieldValues, isNull);
       },
-      'rules write': (experiment) {
-        experiment.assignmentRules = '{}';
+      'customFieldValues write': (experiment) {
+        experiment.customFieldValues = null;
         experiment.customFieldValues = null;
       },
-      'holdouts read': (experiment) {
+      'holdoutIds read': (experiment) {
         expect(experiment.holdoutIds, isNull);
+        expect(experiment.holdoutIds, isNull);
+      },
+      'holdoutIds write': (experiment) {
+        experiment.holdoutIds = [1];
+        experiment.holdoutIds = [1];
+      },
+      'holdoutType read': (experiment) {
+        expect(experiment.holdoutType, isNull);
         expect(experiment.holdoutType, isNull);
       },
-      'holdouts write': (experiment) {
-        experiment.holdoutIds = [1];
+      'holdoutType write': (experiment) {
+        experiment.holdoutType = 'full';
         experiment.holdoutType = 'full';
       },
       'switchback read': (experiment) {
