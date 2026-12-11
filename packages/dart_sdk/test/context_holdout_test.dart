@@ -5,7 +5,6 @@ import 'package:absmartly_dart/src/context.dart';
 import 'package:absmartly_dart/src/context_config.dart';
 import 'package:absmartly_dart/src/context_data_provider.dart';
 import 'package:absmartly_dart/src/context_event_logger.dart';
-import 'package:absmartly_dart/src/context_publisher.dart';
 import 'package:absmartly_dart/src/default_audience_deserializer.dart';
 import 'package:absmartly_dart/src/default_variable_parser.dart';
 import 'package:absmartly_dart/src/internal/context_counters.dart';
@@ -22,6 +21,8 @@ import 'package:absmartly_dart/src/json/publish_event.dart';
 import 'package:absmartly_dart/src/json/unit.dart';
 import 'package:absmartly_dart/src/jsonexpr/json_expr.dart';
 import 'package:test/test.dart';
+
+import 'support/controlled_publisher.dart';
 
 const String unitType = 'session_id';
 const String uid = 'e791e240fcd3df7d238cfc285f475e8152fcc0ec';
@@ -51,70 +52,7 @@ const int threeArm2SeedLo = 0;
 
 const int now = 1620000000000;
 
-class RecordingPublisher implements ContextPublisher {
-  final List<PublishEvent> events = [];
-  void Function()? onPublish;
-
-  @override
-  Completer<void> publish(Context context, PublishEvent event) {
-    events.add(event);
-    onPublish?.call();
-    return Completer<void>()..complete();
-  }
-}
-
-class HeldPublisher extends RecordingPublisher {
-  final Completer<void> held = Completer<void>();
-  void Function()? onFirstPublish;
-
-  void release() => held.complete();
-
-  @override
-  Completer<void> publish(Context context, PublishEvent event) {
-    events.add(event);
-    if (events.length == 1) {
-      onFirstPublish?.call();
-      return held;
-    }
-    return Completer<void>()..complete();
-  }
-}
-
-class _DeferredPublisher extends RecordingPublisher {
-  _DeferredPublisher(this.deliveries, this.onEach);
-
-  final List<Completer<void>> deliveries;
-  final void Function() onEach;
-
-  @override
-  Completer<void> publish(Context context, PublishEvent event) {
-    events.add(event);
-    final Completer<void> delivery = Completer<void>();
-    deliveries.add(delivery);
-    onEach();
-    return delivery;
-  }
-}
-
-class AwaitingPublisher extends RecordingPublisher {
-  AwaitingPublisher(this.reenter);
-
-  final Future<void> Function() reenter;
-
-  @override
-  Completer<void> publish(Context context, PublishEvent event) {
-    events.add(event);
-    final Completer<void> done = Completer<void>();
-    if (events.length == 1) {
-      reenter().then((_) => done.complete());
-    } else {
-      done.complete();
-    }
-    return done;
-  }
-}
-
-class ThrowingOncePublisher extends RecordingPublisher {
+class ThrowingOncePublisher extends ControlledPublisher {
   int calls = 0;
 
   @override
@@ -124,27 +62,6 @@ class ThrowingOncePublisher extends RecordingPublisher {
       throw Exception('publisher down');
     }
     return super.publish(context, event);
-  }
-}
-
-class NestedPublisher extends RecordingPublisher {
-  NestedPublisher(this.context);
-
-  final Context Function() context;
-
-  @override
-  Completer<void> publish(Context context, PublishEvent event) {
-    events.add(event);
-    final Completer<void> done = Completer<void>();
-    if (events.length == 1) {
-      final Context outer = this.context();
-      outer.getTreatment('exp_two');
-      outer.publish();
-      outer.close().then((_) => done.complete());
-    } else {
-      done.complete();
-    }
-    return done;
   }
 }
 
@@ -274,14 +191,14 @@ const String usRule =
 const String ageAudience = '{"filter":[{"gte":[{"var":"age"},{"value":20}]}]}';
 
 void main() {
-  late RecordingPublisher publisher;
+  late ControlledPublisher publisher;
   late QueuedDataProvider dataProvider;
   late RecordingLogger logger;
   late CountingJsonExpr jsonExpr;
   final clock = Clock.fixed(now);
 
   setUp(() {
-    publisher = RecordingPublisher();
+    publisher = ControlledPublisher();
     dataProvider = QueuedDataProvider();
     logger = RecordingLogger();
     jsonExpr = CountingJsonExpr();
@@ -2122,14 +2039,15 @@ void main() {
     late Context context;
     // Each publish callback starts the next publish before its own settles,
     // so three batches are in flight together when close() is called.
-    final List<Completer<void>> deliveries = [];
-    publisher = _DeferredPublisher(deliveries, () {
-      final List<String> next = ['exp_two', 'exp_three'];
-      if (deliveries.length <= next.length) {
-        context.getTreatment(next[deliveries.length - 1]);
-        context.publish();
-      }
-    });
+    publisher = ControlledPublisher(held: 3)
+      ..onPublish = (call) {
+        const next = ['exp_two', 'exp_three'];
+        if (call <= next.length) {
+          context.getTreatment(next[call - 1]);
+          context.publish();
+        }
+        return null;
+      };
     context = await ready(contextDataOf([], [
       newExperiment(1, 'exp_one'),
       newExperiment(2, 'exp_two'),
@@ -2137,6 +2055,7 @@ void main() {
     ]));
     context.getTreatment('exp_one');
     context.publish();
+    final deliveries = publisher.deliveries;
     expect(deliveries, hasLength(3));
 
     var closed = false;
@@ -2365,7 +2284,7 @@ void main() {
 
     test('close from inside a publish still drains the read in progress',
         () async {
-      final held = HeldPublisher();
+      final held = ControlledPublisher(held: 1);
       publisher = held;
       final context = await ready(contextDataOf([
         newHoldout(11, 'holdout_b', holdoutBSeedHi, holdoutBSeedLo)
@@ -2373,7 +2292,12 @@ void main() {
         withVariables(newExperiment(1, 'exp_winner', holdoutIds: [11]), 'k'),
       ]));
       Future<void>? closing;
-      held.onFirstPublish = () => closing = context.close();
+      held.onPublish = (call) {
+        if (call == 1) {
+          closing = context.close();
+        }
+        return null;
+      };
       logger.onExposure = (exposure) {
         if (exposure.id == 1) {
           context.publish();
@@ -2381,7 +2305,6 @@ void main() {
       };
 
       expect(context.getVariableValue('k', 'default'), 'treatment');
-      // Like JS, it does not wait for the publish that called it.
       await closing!.timeout(const Duration(seconds: 2));
 
       expect(held.events.map((event) => event.exposures), [
@@ -2389,9 +2312,8 @@ void main() {
         [holdoutExposure(11, 'holdout_b', 1)],
       ]);
       expect(context.getPendingCount(), 0);
-      // Closed only once the publish that called it can no longer fail.
       expect(context.isClosing(), isTrue);
-      held.release();
+      held.deliveries[0].complete();
       await Future<void>.delayed(Duration.zero);
       expect(context.isClosed(), isTrue);
     });
@@ -2401,8 +2323,10 @@ void main() {
         final context = await ready(contextDataOf([], [
           newExperiment(1, 'exp_one'),
         ]));
-        final awaiting = AwaitingPublisher(
-            () => reentrant == 'publish' ? context.publish() : context.close());
+        final awaiting = ControlledPublisher()
+          ..onPublish = (call) => call == 1
+              ? (reentrant == 'publish' ? context.publish() : context.close())
+              : null;
         publisher = awaiting;
         context.eventHandler_ = awaiting;
         context.getTreatment('exp_one');
@@ -2438,7 +2362,15 @@ void main() {
 
     test('a nested publish leaves the outer publisher able to close', () async {
       late Context context;
-      final nested = NestedPublisher(() => context);
+      final nested = ControlledPublisher()
+        ..onPublish = (call) {
+          if (call != 1) {
+            return null;
+          }
+          context.getTreatment('exp_two');
+          context.publish();
+          return context.close();
+        };
       publisher = nested;
       context = await ready(contextDataOf([], [
         newExperiment(1, 'exp_one'),

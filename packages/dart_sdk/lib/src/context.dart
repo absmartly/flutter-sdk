@@ -605,8 +605,9 @@ class Context {
 
   // Outside the publisher, waits for every batch already sent, nested ones
   // included, then sends what is queued, including a failed batch's events
-  // (JS context.ts _flushPromise), and again while a batch the publisher
-  // sent from its callback is out. Inside it, sends at once, since the
+  // (JS context.ts _flushPromise). If the publisher sent a batch from its
+  // callback meanwhile, it runs again, so that batch is waited for or, if it
+  // already failed, resent. Inside the publisher, sends at once, since the
   // pending publish may itself wait for this one.
   Future<void> flush() {
     clearTimeout();
@@ -618,8 +619,9 @@ class Context {
               .map((future) => future.then((_) {}, onError: (_) {})))
           .then((_) => flush());
     }
+    final int nestedSends = _nestedSends;
     return _flushBatch()
-        .then((_) => _nestedFlushes.isNotEmpty ? flush() : null);
+        .then((_) => _nestedSends != nestedSends ? flush() : null);
   }
 
   Future<void> _flushBatch() {
@@ -650,15 +652,13 @@ class Context {
     // Recorded before the publisher runs: an error logger that retries from
     // restore() then waits for this flush, and close() waits for the retry.
     final Future<void> future = result.future;
-    final bool nested = _publisherRunning;
-    _inFlightFlushes.add(future);
-    if (nested) {
-      _nestedFlushes.add(future);
+    if (_publisherRunning) {
+      _nestedSends++;
     }
-    future.then((_) {}, onError: (_) {}).whenComplete(() {
-      _inFlightFlushes.remove(future);
-      _nestedFlushes.remove(future);
-    });
+    _inFlightFlushes.add(future);
+    future
+        .then((_) {}, onError: (_) {})
+        .whenComplete(() => _inFlightFlushes.remove(future));
 
     void restore(dynamic error) {
       exposures_.insertAll(0, exposures);
@@ -1405,8 +1405,7 @@ class Context {
   Completer<void>? closingFuture_;
   Completer<void>? refreshFuture_;
   final Set<Future<void>> _inFlightFlushes = <Future<void>>{};
-  // The batches a publisher sent from inside its own callback.
-  final Set<Future<void>> _nestedFlushes = <Future<void>>{};
+  int _nestedSends = 0;
   Timer? timeout_;
   Timer? refreshTimer_;
 }
@@ -1566,7 +1565,6 @@ class Assignment {
   // The covering holdouts and their arms when this was resolved; an arm is
   // null when the unit was not set.
   List<ContextHoldout>? _holdouts;
-  // The installed list last matched against this assignment.
   List<ContextHoldout>? _holdoutsSeen;
   List<int>? _holdoutIdentity;
   List<_HoldoutAssignment?>? _holdoutAssignments;
