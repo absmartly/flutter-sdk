@@ -55,6 +55,21 @@ class _DataProvider implements ContextDataProvider {
   Completer<ContextData> getContextData() => Completer<ContextData>();
 }
 
+// A customer subclass that inherits the SDK's read methods.
+class _InheritingContext extends Context {
+  _InheritingContext(Clock clock, ContextConfig config, ContextData data,
+      ContextPublisher publisher)
+      : super(
+            clock,
+            config,
+            Completer<ContextData>()..complete(data),
+            _DataProvider(),
+            publisher,
+            DefaultVariableParser(),
+            AudienceMatcher(DefaultAudienceDeserializer()),
+            null);
+}
+
 // A customer subclass that overrides getTreatment.
 class _OverridingContext extends Context {
   _OverridingContext(ContextData data)
@@ -107,67 +122,74 @@ void main() {
     expect(find.text('1'), findsOneWidget);
     expect(captured, equals({'price': 20}));
   });
-  testWidgets(
-      'TreatmentBuilder pairs variant and variables at a period boundary',
-      (tester) async {
-    final clock = _BoundaryClock();
-    final publisher = _Publisher();
-    final map = _experiment(1, 'sb', 1)
-      ..addAll({
-        'seedHi': -5,
-        'seedLo': -7,
-        'fullOnVariant': 0,
-        'randomizationType': 'switchback',
-        'switchbackClusters': {'user_id': 'city'},
-        'switchbackStartAt': _BoundaryClock.anchor,
-        'switchbackPeriodMs': _BoundaryClock.hour,
-        'variants': [
-          {'name': 'A', 'config': '{"price":0}'},
-          {'name': 'B', 'config': '{"price":1}'},
-        ],
+  for (final inheriting in [false, true]) {
+    testWidgets(
+        'TreatmentBuilder pairs variant and variables at a period boundary'
+        '${inheriting ? ' for an inheriting Context subclass' : ''}',
+        (tester) async {
+      final clock = _BoundaryClock();
+      final publisher = _Publisher();
+      final map = _experiment(1, 'sb', 1)
+        ..addAll({
+          'seedHi': -5,
+          'seedLo': -7,
+          'fullOnVariant': 0,
+          'randomizationType': 'switchback',
+          'switchbackClusters': {'user_id': 'city'},
+          'switchbackStartAt': _BoundaryClock.anchor,
+          'switchbackPeriodMs': _BoundaryClock.hour,
+          'variants': [
+            {'name': 'A', 'config': '{"price":0}'},
+            {'name': 'B', 'config': '{"price":1}'},
+          ],
+        });
+      final config = ContextConfig.create(publishDelay: -1)
+        ..setUnit('user_id', 'u1');
+      final data = ContextData.fromMap({
+        'experiments': [map]
       });
-    final context = Context.create(
-        clock,
-        ContextConfig.create(publishDelay: -1)..setUnit('user_id', 'u1'),
-        Completer<ContextData>()
-          ..complete(ContextData.fromMap({
-            'experiments': [map]
-          })),
-        _DataProvider(),
-        publisher,
-        DefaultVariableParser(),
-        AudienceMatcher(DefaultAudienceDeserializer()),
-        null);
-    context.setAttribute('city', 'store-42');
-    await context.waitUntilReady();
-    clock.now = _BoundaryClock.anchor + _BoundaryClock.hour;
-    clock.nextRead = clock.now - 1;
-    final sdk = ABSmartly(ABSmartlyConfig.create()
-      ..setClient(Client.create(ClientConfig()
-        ..setEndpoint('https://test.absmartly.io/v1')
-        ..setAPIKey('test-api-key')
-        ..setApplication('test-app')
-        ..setEnvironment('development'))));
-    int? renderedVariant;
-    Map<String, dynamic>? renderedVariables;
-    await tester.pumpWidget(ABSmartlyProvider(
-      sdk: sdk,
-      context: context,
-      child: TreatmentBuilder(
-        name: 'sb',
-        builder: (_, variant, variables) {
-          renderedVariant = variant;
-          renderedVariables = variables;
-          return const SizedBox();
-        },
-      ),
-    ));
-    await tester.pump();
-    expect(renderedVariant, 0);
-    expect(renderedVariables, {'price': 0});
-    await context.publish();
-    expect(publisher.events.single.exposures.single.variant, renderedVariant);
-  });
+      final Context context = inheriting
+          ? _InheritingContext(clock, config, data, publisher)
+          : Context.create(
+              clock,
+              config,
+              Completer<ContextData>()..complete(data),
+              _DataProvider(),
+              publisher,
+              DefaultVariableParser(),
+              AudienceMatcher(DefaultAudienceDeserializer()),
+              null);
+      context.setAttribute('city', 'store-42');
+      await context.waitUntilReady();
+      clock.now = _BoundaryClock.anchor + _BoundaryClock.hour;
+      clock.nextRead = clock.now - 1;
+      final sdk = ABSmartly(ABSmartlyConfig.create()
+        ..setClient(Client.create(ClientConfig()
+          ..setEndpoint('https://test.absmartly.io/v1')
+          ..setAPIKey('test-api-key')
+          ..setApplication('test-app')
+          ..setEnvironment('development'))));
+      int? renderedVariant;
+      Map<String, dynamic>? renderedVariables;
+      await tester.pumpWidget(ABSmartlyProvider(
+        sdk: sdk,
+        context: context,
+        child: TreatmentBuilder(
+          name: 'sb',
+          builder: (_, variant, variables) {
+            renderedVariant = variant;
+            renderedVariables = variables;
+            return const SizedBox();
+          },
+        ),
+      ));
+      await tester.pump();
+      expect(renderedVariant, 0);
+      expect(renderedVariables, {'price': 0});
+      await context.publish();
+      expect(publisher.events.single.exposures.single.variant, renderedVariant);
+    });
+  }
   testWidgets(
       'TreatmentBuilder reads a customer Context subclass through its API',
       (tester) async {

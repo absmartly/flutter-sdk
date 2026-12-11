@@ -309,22 +309,10 @@ class Context {
       _triggerExposures(assignment);
     }
 
-    return assignment.variant;
-  }
-
-  // Resolves and exposes once, so a caller that needs the variant and its
-  // variables gets both from one assignment, even across a switchback
-  // period boundary.
-  Assignment _exposeTreatment(final String experimentName) {
-    checkReady(true);
-
-    final Assignment assignment = getAssignment(experimentName);
-
-    if (!assignment.exposed) {
-      _triggerExposures(assignment);
+    if (_capturingTreatment) {
+      _capturedTreatment = assignment;
     }
-
-    return assignment;
+    return assignment.variant;
   }
 
   void _triggerExposures(final Assignment assignment) {
@@ -839,13 +827,30 @@ class Context {
       return true;
     }
     final Experiment experiment = entry.data;
+    return _sameSwitchbackGrid(
+        experiment,
+        assignment._switchbackClusters,
+        assignment._switchbackClusterValues,
+        assignment._switchbackStartAt,
+        assignment._switchbackPeriodMs,
+        assignment._switchbackDesignType);
+  }
+
+  // The inputs to the period grid and the cluster key.
+  static bool _sameSwitchbackGrid(
+      final Experiment experiment,
+      final Map<String, String?>? clusters,
+      final List<String>? clusterValues,
+      final int? startAt,
+      final int? periodMs,
+      final String? designType) {
     return Experiment.switchbackClustersEqual(
-            experiment.switchbackClusters, assignment._switchbackClusters) &&
-        const ListEquality().equals(experiment.switchbackClusterValues,
-            assignment._switchbackClusterValues) &&
-        experiment.switchbackStartAt == assignment._switchbackStartAt &&
-        experiment.switchbackPeriodMs == assignment._switchbackPeriodMs &&
-        experiment.switchbackDesignType == assignment._switchbackDesignType;
+            experiment.switchbackClusters, clusters) &&
+        const ListEquality()
+            .equals(experiment.switchbackClusterValues, clusterValues) &&
+        experiment.switchbackStartAt == startAt &&
+        experiment.switchbackPeriodMs == periodMs &&
+        experiment.switchbackDesignType == designType;
   }
 
   static void _pinSwitchbackConfig(
@@ -980,13 +985,13 @@ class Context {
     final Experiment b = installed.data;
     return a.id == b.id &&
         a.iteration == b.iteration &&
-        Experiment.switchbackClustersEqual(
-            a.switchbackClusters, b.switchbackClusters) &&
-        const ListEquality()
-            .equals(a.switchbackClusterValues, b.switchbackClusterValues) &&
-        a.switchbackStartAt == b.switchbackStartAt &&
-        a.switchbackPeriodMs == b.switchbackPeriodMs &&
-        a.switchbackDesignType == b.switchbackDesignType &&
+        _sameSwitchbackGrid(
+            a,
+            b.switchbackClusters,
+            b.switchbackClusterValues,
+            b.switchbackStartAt,
+            b.switchbackPeriodMs,
+            b.switchbackDesignType) &&
         ((previous._switchbackSources != null &&
                 installed._switchbackSources != null) ||
             a.unitType == b.unitType);
@@ -1986,6 +1991,9 @@ class Context {
   Completer<void>? closingFuture_;
   Completer<void>? refreshFuture_;
   final Set<Future<void>> _inFlightFlushes = <Future<void>>{};
+  // Set while exposedTreatmentWithVariables reads through getTreatment.
+  bool _capturingTreatment = false;
+  Assignment? _capturedTreatment;
   int _nestedFailures = 0;
   Object? _nestedError;
   int _nestedSends = 0;
@@ -2260,16 +2268,42 @@ class _HoldoutAssignment {
 }
 
 /// The variant [Context.getTreatment] returns for [experimentName] and that
-/// variant's variables (key and value), from one resolution and one exposure. Used by the
-/// Flutter `TreatmentBuilder`; not exported from the package.
-/// A subclass or a class that implements [Context] (a test double or a
-/// wrapper) is read through its own getTreatment and getAssignment.
+/// variant's variables (key and value), from one resolution and one exposure,
+/// so the pair never spans a switchback period boundary. Used by the Flutter
+/// `TreatmentBuilder`; not exported from the package.
+///
+/// The context's own `getTreatment` is called, so an override is honoured.
+/// When it reaches the SDK's implementation (the SDK's Context, or a subclass
+/// that inherits or calls it), the variables come from the assignment that
+/// call resolved. Otherwise (an override that does not call it, or a class
+/// that implements [Context]) they are read through `getAssignment`.
 MapEntry<int, Map<String, dynamic>> exposedTreatmentWithVariables(
     final Context context, final String experimentName) {
-  if (context.runtimeType == Context) {
-    final Assignment assignment = context._exposeTreatment(experimentName);
-    return MapEntry(assignment.variant, assignment.variables);
+  final bool capturing = _startCapture(context);
+  try {
+    final int variant = context.getTreatment(experimentName);
+    final Assignment? resolved = capturing ? context._capturedTreatment : null;
+    return MapEntry(
+        variant,
+        resolved != null && resolved.name == experimentName
+            ? resolved.variables
+            : context.getAssignment(experimentName).variables);
+  } finally {
+    if (capturing) {
+      context._capturingTreatment = false;
+      context._capturedTreatment = null;
+    }
   }
-  return MapEntry(context.getTreatment(experimentName),
-      context.getAssignment(experimentName).variables);
+}
+
+// Whether [context] has the SDK's capture fields; a class that implements
+// Context in another library does not.
+bool _startCapture(final Context context) {
+  try {
+    context._capturingTreatment = true;
+    context._capturedTreatment = null;
+    return true;
+  } on NoSuchMethodError {
+    return false;
+  }
 }
