@@ -6,7 +6,7 @@ import 'package:absmartly_dart/absmartly_dart.dart';
 // The first [held] deliveries stay open until the test settles them through
 // [deliveries]; later ones complete, or fail when [failAfterHeld] is set.
 // [onPublish] runs inside every callback before it returns; a future it
-// returns completes that delivery instead.
+// returns settles that delivery instead.
 class ControlledPublisher implements ContextPublisher {
   ControlledPublisher({this.held = 0, this.failAfterHeld = false});
 
@@ -32,7 +32,7 @@ class ControlledPublisher implements ContextPublisher {
     deliveries.add(delivery);
     final Future<void>? awaited = onPublish?.call(events.length);
     if (awaited != null) {
-      awaited.then((_) => delivery.complete());
+      awaited.then((_) => delivery.complete(), onError: delivery.completeError);
     } else if (events.length > held) {
       if (failAfterHeld) {
         delivery.completeError(Exception('delivery failed again'));

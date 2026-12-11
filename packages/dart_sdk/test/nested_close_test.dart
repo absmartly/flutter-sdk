@@ -157,6 +157,37 @@ void main() {
     ]);
   });
 
+  test('an app-side publish ends when every nested batch keeps failing',
+      () async {
+    final publisher = await start(() {}, held: 0);
+    // Each top-level batch nests a goal whose delivery always fails, so a
+    // retry of that goal nests (and fails) again.
+    var depth = 0;
+    publisher.onPublish = (_) {
+      if (depth > 0) {
+        return Future<void>.error(Exception('nested failed'));
+      }
+      depth++;
+      context.track('nested', null);
+      context.publish().catchError((_) {});
+      depth--;
+      return null;
+    };
+    Object? error;
+    try {
+      await context.publish().timeout(const Duration(seconds: 2));
+    } catch (e) {
+      error = e;
+    }
+
+    // The resent nested goal failed again: the app is told, and the goal
+    // stays queued for its next publish.
+    expect(error, isA<Exception>());
+    expect(error, isNot(isA<TimeoutException>()));
+    expect(publisher.events.length, lessThan(10));
+    expect(context.getPendingCount(), greaterThan(0));
+  });
+
   test('an app joining a publisher-started close waits for its delivery',
       () async {
     final publisher =

@@ -606,10 +606,14 @@ class Context {
   // Outside the publisher, waits for every batch already sent, nested ones
   // included, then sends what is queued, including a failed batch's events
   // (JS context.ts _flushPromise). If the publisher sent a batch from its
-  // callback meanwhile, it runs again, so that batch is waited for or, if it
-  // already failed, resent. Inside the publisher, sends at once, since the
-  // pending publish may itself wait for this one.
-  Future<void> flush() {
+  // callback meanwhile, that batch is waited for and, if it failed, resent
+  // once. Events still queued after that resend (a publisher that nests and
+  // fails again) fail the call instead of being retried without end. Inside
+  // the publisher, sends at once, since the pending publish may itself wait
+  // for this one.
+  Future<void> flush() => _flush(true);
+
+  Future<void> _flush(final bool followNested) {
     clearTimeout();
     if (_publisherRunning) {
       return _flushBatch();
@@ -617,11 +621,23 @@ class Context {
     if (_inFlightFlushes.isNotEmpty) {
       return Future.wait(List.of(_inFlightFlushes)
               .map((future) => future.then((_) {}, onError: (_) {})))
-          .then((_) => flush());
+          .then((_) => _flush(followNested));
     }
     final int nestedSends = _nestedSends;
-    return _flushBatch()
-        .then((_) => _nestedSends != nestedSends ? flush() : null);
+    return _flushBatch().then((_) {
+      if (_nestedSends == nestedSends) {
+        return null;
+      }
+      if (followNested) {
+        return _flush(false);
+      }
+      return Future.wait(List.of(_inFlightFlushes)
+              .map((future) => future.then((_) {}, onError: (_) {})))
+          .then((_) => pendingCount_ > 0
+              ? Future<void>.error(_lastPublishError ??
+                  StateError('A nested publish could not be delivered.'))
+              : null);
+    });
   }
 
   Future<void> _flushBatch() {
@@ -661,6 +677,7 @@ class Context {
         .whenComplete(() => _inFlightFlushes.remove(future));
 
     void restore(dynamic error) {
+      _lastPublishError = error;
       exposures_.insertAll(0, exposures);
       achievements_.insertAll(0, achievements);
       pendingCount_ += eventCount;
@@ -1405,6 +1422,7 @@ class Context {
   Completer<void>? closingFuture_;
   Completer<void>? refreshFuture_;
   final Set<Future<void>> _inFlightFlushes = <Future<void>>{};
+  Object? _lastPublishError;
   int _nestedSends = 0;
   Timer? timeout_;
   Timer? refreshTimer_;
