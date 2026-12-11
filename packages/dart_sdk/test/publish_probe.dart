@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'dart:async';
 import 'dart:convert';
 
@@ -64,3 +65,9 @@ Future<String> publishProbe(List<int> payload) async {
   await context.publish();
   return publisher.bodies.single;
 }
+
+// The publish body a fixture produced before holdouts. The audience fixtures
+// publish the same bytes as context.json.
+String publishGolden(String fixture) => File(
+        'test/resources/publish_golden/${fixture.startsWith('audience') ? 'context' : fixture}.txt')
+    .readAsStringSync();

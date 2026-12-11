@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
 import 'dart:isolate';
 
 import 'package:absmartly_dart/absmartly_dart.dart';
@@ -144,14 +143,7 @@ void main() {
   group('publish bytes without holdouts are unchanged', () {
     for (final fixture in fixtures) {
       test(fixture, () async {
-        final expectedFixture = fixture == 'context' ||
-                fixture == 'audience_context' ||
-                fixture == 'audience_strict_context'
-            ? 'context'
-            : fixture;
-        final golden =
-            File('test/resources/publish_golden/$expectedFixture.txt')
-                .readAsStringSync();
+        final golden = publishGolden(fixture);
         final payload = await getResourceBytes('$fixture.json');
 
         expect(await publishProbe(payload), golden);
