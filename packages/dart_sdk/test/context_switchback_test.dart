@@ -1865,9 +1865,9 @@ void main() {
 
   // A logger that reads again during the exposure event resolves at a later
   // clock reading; the pair still comes from the read that returned the
-  // variant. 'second read' is a subclass whose getTreatment reads twice and
-  // returns the second read, which lands in the next period.
-  for (final shape in ['base', 'second read']) {
+  // variant. 'first read' and 'second read' are subclasses whose getTreatment
+  // reads twice, across a period boundary, and returns that read.
+  for (final shape in ['base', 'first read', 'second read']) {
     for (final reentry in [
       'none',
       'getTreatment',
@@ -1880,8 +1880,8 @@ void main() {
             subclass: shape == 'base'
                 ? null
                 : (clock, config, data, provider, publisher, logger) =>
-                    _SecondReadContext(
-                        clock, config, data, provider, publisher, logger));
+                    _TwoReadContext(clock, config, data, provider, publisher,
+                        logger, shape == 'second read'));
         var reentered = false;
         h.capture.onExposure = (ctx, exposure) {
           if (reentry == 'none' || reentered) {
@@ -1900,7 +1900,7 @@ void main() {
         h.clock.nextRead = anchor + hour - 1;
         final treatment = exposedTreatmentWithVariables(context, 'exp_sb');
         final int expected =
-            shape == 'base' ? expected2Arms[0] : expected2Arms[1];
+            shape == 'second read' ? expected2Arms[1] : expected2Arms[0];
         expect(treatment.key, expected);
         expect(treatment.value, {'sb.arm': expected});
       });
@@ -1908,15 +1908,17 @@ void main() {
   }
 }
 
-// Reads its own experiment through the SDK twice and returns the second read.
-class _SecondReadContext extends Context {
-  _SecondReadContext(
+// Reads its own experiment through the SDK twice and returns the first or
+// the second read.
+class _TwoReadContext extends Context {
+  _TwoReadContext(
       Clock clock,
       ContextConfig config,
       ContextData data,
       ContextDataProvider provider,
       ContextPublisher publisher,
-      ContextEventLogger logger)
+      ContextEventLogger logger,
+      this.returnSecond)
       : super(
             clock,
             config,
@@ -1927,9 +1929,12 @@ class _SecondReadContext extends Context {
             AudienceMatcher(DefaultAudienceDeserializer()),
             logger);
 
+  final bool returnSecond;
+
   @override
   int getTreatment(String experimentName) {
-    super.getTreatment(experimentName);
-    return super.getTreatment(experimentName);
+    final int first = super.getTreatment(experimentName);
+    final int second = super.getTreatment(experimentName);
+    return returnSecond ? second : first;
   }
 }
