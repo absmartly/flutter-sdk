@@ -214,25 +214,30 @@ void main() {
     expect(calls, lessThan(10));
   });
 
-  test('an app-side publish does not report an earlier unrelated failure',
+  test('an app-side publish does not report an earlier nested failure',
       () async {
     final publisher = await start(() {}, held: 0);
-    var calls = 0;
-    publisher.onPublish = (_) {
-      calls++;
-      return calls == 1 ? Future<void>.error(Exception('earlier')) : null;
-    };
-    await expectLater(context.publish(), throwsException);
     var depth = 0;
+    var nestedToFail = 1 << 30;
     publisher.onPublish = (_) {
-      if (depth == 0) {
-        depth++;
-        context.track('nested', null);
-        context.publish().catchError((_) {});
-        depth--;
+      if (depth > 0) {
+        return nestedToFail-- > 0
+            ? Future<void>.error(Exception('earlier'))
+            : null;
       }
+      depth++;
+      context.track('nested', null);
+      context.publish().catchError((_) {});
+      depth--;
       return null;
     };
+    // Every nested batch of this call fails, so the call fails with it.
+    await expectLater(context.publish(), throwsException);
+
+    // In the next call only the first nested batch fails; its resend nests a
+    // batch that is delivered, so the call succeeds and the earlier nested
+    // failure is not reported.
+    nestedToFail = 1;
     context.track('again', null);
     await context.publish().timeout(const Duration(seconds: 2));
     expect(context.getPendingCount(), 0);
