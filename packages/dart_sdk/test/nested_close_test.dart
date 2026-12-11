@@ -8,6 +8,7 @@ class _HeldPublisher implements ContextPublisher {
 
   final void Function() onFirst;
   final int held;
+  Future<void>? Function()? onEach;
   final List<Completer<void>> deliveries = [];
   final List<List<String>> sent = [];
 
@@ -21,10 +22,25 @@ class _HeldPublisher implements ContextPublisher {
     deliveries.add(delivery);
     if (sent.length == 1) {
       onFirst();
+    }
+    final Future<void>? awaited = onEach?.call();
+    if (awaited != null) {
+      awaited.then((_) => delivery.complete());
     } else if (sent.length > held) {
       delivery.complete();
     }
     return delivery;
+  }
+}
+
+class _CloseLog implements ContextEventLogger {
+  int closes = 0;
+
+  @override
+  void handleEvent(Context context, EventType type, dynamic data) {
+    if (type == EventType.close) {
+      closes++;
+    }
   }
 }
 
@@ -37,9 +53,11 @@ class _NoHttpClient implements HTTPClient {
 // under dart2js.
 void main() {
   late Context context;
+  late _CloseLog log;
 
   Future<_HeldPublisher> start(void Function() onFirst, {int held = 2}) async {
     final publisher = _HeldPublisher(onFirst, held);
+    log = _CloseLog();
     final sdk = ABSmartly(ABSmartlyConfig.create()
         .setClient(Client.create(
             ClientConfig.create()
@@ -48,7 +66,8 @@ void main() {
                 .setApplication('app')
                 .setEnvironment('env'),
             httpClient: _NoHttpClient()))
-        .setContextPublisher(publisher));
+        .setContextPublisher(publisher)
+        .setContextEventLogger(log));
     context = sdk.createContextWith(
         ContextConfig.create()
           ..setUnit('session_id', 'u')
@@ -153,5 +172,55 @@ void main() {
         ],
         publisher);
     expect(context.isClosed(), isTrue);
+  });
+
+  test('a publisher-started close stays closing until its delivery settles',
+      () async {
+    final publisher =
+        await start(() => context.close().catchError((_) {}), held: 1);
+    context.publish().catchError((_) {});
+    await Future<void>.delayed(Duration.zero);
+    expect(context.isClosed(), isFalse);
+    expect(context.isClosing(), isTrue);
+
+    final first = context.close();
+    final second = context.close();
+    publisher.deliveries[0].completeError(Exception('delivery failed'));
+    await Future.wait([first, second]).timeout(const Duration(seconds: 2));
+
+    expect(context.isClosed(), isTrue);
+    expect(context.getPendingCount(), 0);
+    expect(publisher.sent, [
+      ['first'],
+      ['first'],
+    ]);
+    expect(log.closes, 1);
+  });
+
+  test('a publisher-started close retries a failed delivery on its own',
+      () async {
+    final publisher =
+        await start(() => context.close().catchError((_) {}), held: 1);
+    context.publish().catchError((_) {});
+    publisher.deliveries[0].completeError(Exception('delivery failed'));
+    await Future<void>.delayed(const Duration(milliseconds: 10));
+
+    expect(context.isClosed(), isTrue);
+    expect(context.getPendingCount(), 0);
+    expect(publisher.sent, [
+      ['first'],
+      ['first'],
+    ]);
+  });
+
+  test('a publisher may await its own close during an app-side close',
+      () async {
+    final publisher = await start(() {}, held: 0);
+    publisher.onEach = () => context.close();
+    await context.close().timeout(const Duration(seconds: 2));
+    expect(context.isClosed(), isTrue);
+    expect(publisher.sent, [
+      ['first'],
+    ]);
   });
 }

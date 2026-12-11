@@ -595,74 +595,63 @@ class Context {
     return Future.value();
   }
 
-  Future<void> close() =>
-      _publisherRunning ? _close() : _close().then((_) => _settle());
-
-  // An app-side close also waits for batches that a close started inside the
-  // publisher did not, and sends what a failed one put back, so success means
-  // nothing is left to deliver. If that fails, the context reopens with the
-  // events queued, as after a failed final publish.
-  Future<void> _settle() {
-    if (pendingCount_ == 0 && _inFlightFlushes.isEmpty) {
-      return Future.value();
-    }
-    return flush().then((_) => _settle(), onError: (exception) {
-      closed_ = false;
-      _closeFailed = true;
-      return Future<void>.error(exception);
-    });
-  }
-
-  Future<void> _close() {
+  Future<void> close() {
     if (closed_) {
       return Future.value();
     }
 
-    final Completer<void>? inProgress = closingFuture_;
-    if (inProgress != null) {
-      return inProgress.future;
+    Completer<void>? closing = closingFuture_;
+    if (closing == null) {
+      clearRefreshTimer();
+
+      if (pendingCount_ == 0 &&
+          _inFlightFlushes.isEmpty &&
+          !_publisherRunning) {
+        closed_ = true;
+        logEvent(EventType.close, null);
+        return Future.value();
+      }
+
+      final Completer<void> started = Completer<void>();
+      closing = started;
+      closingFuture_ = started;
+      closing_ = true;
+
+      // The context closes only once nothing is queued and no batch already
+      // sent can still fail and put its events back, so a failed delivery is
+      // retried rather than stranded. Events queued meanwhile (by an exposure
+      // logger, or a read still in progress) are sent too.
+      Future<void> drain() => (_publisherRunning ? _flushBatch() : flush())
+          .then((_) => pendingCount_ > 0 || _inFlightFlushes.isNotEmpty
+              ? drain()
+              : null);
+
+      drain().then((_) {
+        closing_ = false;
+        closingFuture_ = null;
+        closed_ = true;
+        started.complete();
+        logEvent(EventType.close, null);
+      }).catchError((exception) {
+        // A failed final publish leaves the context open with its events
+        // queued, so close() can be retried. Automatic refresh stays off,
+        // even when data is installed later (2.1 closed the context here),
+        // until a successful explicit refresh().
+        closing_ = false;
+        closingFuture_ = null;
+        _closeFailed = true;
+        started.completeError(exception);
+      });
     }
 
-    clearRefreshTimer();
-
-    if (pendingCount_ == 0 && _inFlightFlushes.isEmpty && !_publisherRunning) {
-      closed_ = true;
-      logEvent(EventType.close, null);
-      return Future.value();
-    }
-
-    final Completer<void> closing = Completer<void>();
-    closingFuture_ = closing;
-    closing_ = true;
-
-    // Events queued while the final publish runs (by an exposure logger, or a
-    // read still in progress) are published before close completes. Called
-    // from inside the publisher, close() does not wait for that publish,
-    // which may itself wait for close() (JS context.ts _flush). It settles one
-    // microtask later than JS, so a read still in progress is drained too.
-    final bool fromPublisher = _publisherRunning;
-    Future<void> drain() => (fromPublisher ? _flushBatch() : flush())
-        .then((_) => pendingCount_ > 0 ? drain() : null);
-
-    drain().then((_) {
-      closing_ = false;
-      closingFuture_ = null;
-      closed_ = true;
-      closing.complete();
-      logEvent(EventType.close, null);
-    }).catchError((exception) {
-      // A failed final publish leaves the context open with its events
-      // queued, so close() can be retried. Automatic refresh stays off, even
-      // when data is installed later (2.1 closed the context here), until a
-      // successful explicit refresh().
-      closing_ = false;
-      closingFuture_ = null;
-      _closeFailed = true;
-      closing.completeError(exception);
-    });
-
-    return closing.future;
+    // Called from inside the publisher, close() does not wait for that
+    // publish, which may itself wait for close() (JS context.ts _flush): it
+    // completes once what was queued when it was called has been sent.
+    return _publisherRunning ? _sendQueued() : closing.future;
   }
+
+  Future<void> _sendQueued() =>
+      _flushBatch().then((_) => pendingCount_ > 0 ? _sendQueued() : null);
 
   // Outside the publisher, waits for every batch already sent, nested ones
   // included, then sends what is queued, including a failed batch's events
