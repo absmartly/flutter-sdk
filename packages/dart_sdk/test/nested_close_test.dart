@@ -3,40 +3,7 @@ import 'dart:async';
 import 'package:absmartly_dart/absmartly_dart.dart';
 import 'package:test/test.dart';
 
-class _HeldPublisher implements ContextPublisher {
-  _HeldPublisher(this.onFirst, this.held, this.failAfterHeld);
-
-  final void Function() onFirst;
-  final int held;
-  final bool failAfterHeld;
-  Future<void>? Function()? onEach;
-  final List<Completer<void>> deliveries = [];
-  final List<List<String>> sent = [];
-
-  @override
-  Completer<void> publish(Context context, PublishEvent event) {
-    sent.add([
-      for (final exposure in event.exposures) exposure.name,
-      for (final goal in event.goals) goal.name,
-    ]);
-    final Completer<void> delivery = Completer<void>();
-    deliveries.add(delivery);
-    if (sent.length == 1) {
-      onFirst();
-    }
-    final Future<void>? awaited = onEach?.call();
-    if (awaited != null) {
-      awaited.then((_) => delivery.complete());
-    } else if (sent.length > held) {
-      if (failAfterHeld) {
-        delivery.completeError(Exception('delivery failed again'));
-      } else {
-        delivery.complete();
-      }
-    }
-    return delivery;
-  }
-}
+import 'support/controlled_publisher.dart';
 
 class _CloseLog implements ContextEventLogger {
   int closes = 0;
@@ -60,9 +27,16 @@ void main() {
   late Context context;
   late _CloseLog log;
 
-  Future<_HeldPublisher> start(void Function() onFirst,
+  Future<ControlledPublisher> start(void Function() onFirst,
       {int held = 2, bool failAfterHeld = false}) async {
-    final publisher = _HeldPublisher(onFirst, held, failAfterHeld);
+    final publisher =
+        ControlledPublisher(held: held, failAfterHeld: failAfterHeld);
+    publisher.onPublish = (call) {
+      if (call == 1) {
+        onFirst();
+      }
+      return null;
+    };
     log = _CloseLog();
     final sdk = ABSmartly(ABSmartlyConfig.create()
         .setClient(Client.create(
@@ -115,7 +89,7 @@ void main() {
   // [barrier] must stay pending while [held] is outstanding, then retry its
   // failed batch and leave nothing queued.
   Future<void> expectWaitsAndRetries(Future<void> barrier, Completer<void> held,
-      List<List<String>> expectedSent, _HeldPublisher publisher) async {
+      List<List<String>> expectedSent, ControlledPublisher publisher) async {
     var settled = false;
     final waiting = barrier.whenComplete(() => settled = true);
     await Future<void>.delayed(Duration.zero);
@@ -165,6 +139,22 @@ void main() {
           ['exp', 'second'],
         ],
         publisher);
+  });
+
+  test('an app-side publish retries a nested batch that fails first', () async {
+    final publisher = await start(publishSecond);
+    final publishing = context.publish();
+    publisher.deliveries[1].completeError(Exception('nested failed first'));
+    await Future<void>.delayed(Duration.zero);
+    publisher.deliveries[0].complete();
+    await publishing.timeout(const Duration(seconds: 2));
+
+    expect(context.getPendingCount(), 0);
+    expect(publisher.sent, [
+      ['first'],
+      ['exp', 'second'],
+      ['exp', 'second'],
+    ]);
   });
 
   test('an app joining a publisher-started close waits for its delivery',
@@ -239,7 +229,7 @@ void main() {
   test('a publisher may await its own close during an app-side close',
       () async {
     final publisher = await start(() {}, held: 0);
-    publisher.onEach = () => context.close();
+    publisher.onPublish = (_) => context.close();
     await context.close().timeout(const Duration(seconds: 2));
     expect(context.isClosed(), isTrue);
     expect(publisher.sent, [
