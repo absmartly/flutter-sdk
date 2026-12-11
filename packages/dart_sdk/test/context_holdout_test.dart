@@ -80,6 +80,22 @@ class HeldPublisher extends RecordingPublisher {
   }
 }
 
+class _DeferredPublisher extends RecordingPublisher {
+  _DeferredPublisher(this.deliveries, this.onEach);
+
+  final List<Completer<void>> deliveries;
+  final void Function() onEach;
+
+  @override
+  Completer<void> publish(Context context, PublishEvent event) {
+    events.add(event);
+    final Completer<void> delivery = Completer<void>();
+    deliveries.add(delivery);
+    onEach();
+    return delivery;
+  }
+}
+
 class AwaitingPublisher extends RecordingPublisher {
   AwaitingPublisher(this.reenter);
 
@@ -2102,6 +2118,38 @@ void main() {
     expect(ContextCounters.holdoutSetComparisons, 0);
   });
 
+  test('close waits for more than two batches already sent', () async {
+    late Context context;
+    // Each publish callback starts the next publish before its own settles,
+    // so three batches are in flight together when close() is called.
+    final List<Completer<void>> deliveries = [];
+    publisher = _DeferredPublisher(deliveries, () {
+      final List<String> next = ['exp_two', 'exp_three'];
+      if (deliveries.length <= next.length) {
+        context.getTreatment(next[deliveries.length - 1]);
+        context.publish();
+      }
+    });
+    context = await ready(contextDataOf([], [
+      newExperiment(1, 'exp_one'),
+      newExperiment(2, 'exp_two'),
+      newExperiment(3, 'exp_three'),
+    ]));
+    context.getTreatment('exp_one');
+    context.publish();
+    expect(deliveries, hasLength(3));
+
+    var closed = false;
+    final closing = context.close().then((_) => closed = true);
+    for (final delivery in deliveries) {
+      await Future<void>.delayed(Duration.zero);
+      expect(closed, isFalse);
+      delivery.complete();
+    }
+    await closing;
+    expect(context.getPendingCount(), 0);
+  });
+
   group('malformed holdouts', () {
     test('nullHoldoutArrayElementIsIgnoredAndExperimentAssignsNormally',
         () async {
@@ -2341,8 +2389,11 @@ void main() {
         [holdoutExposure(11, 'holdout_b', 1)],
       ]);
       expect(context.getPendingCount(), 0);
-      expect(context.isClosed(), isTrue);
+      // Closed only once the publish that called it can no longer fail.
+      expect(context.isClosing(), isTrue);
       held.release();
+      await Future<void>.delayed(Duration.zero);
+      expect(context.isClosed(), isTrue);
     });
 
     for (final reentrant in ['publish', 'close']) {
@@ -2396,6 +2447,7 @@ void main() {
       context.getTreatment('exp_one');
 
       await context.publish().timeout(const Duration(seconds: 2));
+      await Future<void>.delayed(Duration.zero);
 
       expect(context.isClosed(), isTrue);
       expect(nested.events.expand((event) => event.exposures).map((e) => e.id),
