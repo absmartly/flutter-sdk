@@ -1,4 +1,4 @@
-import 'holdout_compat_test.dart' show NullPublisher;
+import 'holdout_compat_test.dart' show LenientExperiment, NullPublisher;
 import 'package:absmartly_dart/src/java/time/clock.dart';
 import 'package:absmartly_dart/src/audience_matcher.dart';
 import 'dart:async';
@@ -194,5 +194,31 @@ void main() {
       }
       expect(ContextCounters.slowAssignmentLookups, 0, reason: fixture);
     }
+  });
+
+  // A customer model whose noSuchMethod returns normally instead of throwing.
+  test('switchback fields of a lenient customer implementation are kept', () {
+    final experiment = LenientExperiment();
+    experiment
+      ..randomizationType = 'switchback'
+      ..switchbackClusters = {'user_id': 'city'}
+      ..switchbackClusterValues = ['a']
+      ..switchbackStartAt = 1
+      ..switchbackPeriodMs = 2
+      ..switchbackCarryoverDurationMs = 3
+      ..switchbackBurnInDurationMs = 4
+      ..switchbackBurnOutDurationMs = 5
+      ..switchbackDesignType = 'balanced_block'
+      ..switchbackEstimand = 'ate';
+    expect(experiment.randomizationType, 'switchback');
+    expect(experiment.switchbackClusters, {'user_id': 'city'});
+    expect(experiment.switchbackClusterValues, ['a']);
+    expect(experiment.switchbackStartAt, 1);
+    expect(experiment.switchbackPeriodMs, 2);
+    expect(experiment.switchbackCarryoverDurationMs, 3);
+    expect(experiment.switchbackBurnInDurationMs, 4);
+    expect(experiment.switchbackBurnOutDurationMs, 5);
+    expect(experiment.switchbackDesignType, 'balanced_block');
+    expect(experiment.switchbackEstimand, 'ate');
   });
 }
