@@ -4,10 +4,11 @@ import 'package:absmartly_dart/absmartly_dart.dart';
 import 'package:test/test.dart';
 
 class _HeldPublisher implements ContextPublisher {
-  _HeldPublisher(this.onFirst, this.held);
+  _HeldPublisher(this.onFirst, this.held, this.failAfterHeld);
 
   final void Function() onFirst;
   final int held;
+  final bool failAfterHeld;
   Future<void>? Function()? onEach;
   final List<Completer<void>> deliveries = [];
   final List<List<String>> sent = [];
@@ -27,7 +28,11 @@ class _HeldPublisher implements ContextPublisher {
     if (awaited != null) {
       awaited.then((_) => delivery.complete());
     } else if (sent.length > held) {
-      delivery.complete();
+      if (failAfterHeld) {
+        delivery.completeError(Exception('delivery failed again'));
+      } else {
+        delivery.complete();
+      }
     }
     return delivery;
   }
@@ -55,8 +60,9 @@ void main() {
   late Context context;
   late _CloseLog log;
 
-  Future<_HeldPublisher> start(void Function() onFirst, {int held = 2}) async {
-    final publisher = _HeldPublisher(onFirst, held);
+  Future<_HeldPublisher> start(void Function() onFirst,
+      {int held = 2, bool failAfterHeld = false}) async {
+    final publisher = _HeldPublisher(onFirst, held, failAfterHeld);
     log = _CloseLog();
     final sdk = ABSmartly(ABSmartlyConfig.create()
         .setClient(Client.create(
@@ -215,6 +221,19 @@ void main() {
       ['first'],
       ['first'],
     ]);
+  });
+
+  test('a publisher-started close that fails leaves no unhandled error',
+      () async {
+    final publisher = await start(() => context.close().catchError((_) {}),
+        held: 1, failAfterHeld: true);
+    context.publish().catchError((_) {});
+    publisher.deliveries[0].completeError(Exception('delivery failed'));
+    await Future<void>.delayed(const Duration(milliseconds: 10));
+
+    expect(context.isClosed(), isFalse);
+    expect(context.isClosing(), isFalse);
+    expect(context.getPendingCount(), 1);
   });
 
   test('a publisher may await its own close during an app-side close',

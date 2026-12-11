@@ -563,6 +563,9 @@ class Context {
       closing = started;
       closingFuture_ = started;
       closing_ = true;
+      // A close started inside the publisher returns another future, so its
+      // failure must not surface as unhandled when no caller awaits this one.
+      started.future.then((_) {}, onError: (_) {});
 
       // The context closes only once nothing is queued and no batch already
       // sent can still fail and put its events back, so a failed delivery is
