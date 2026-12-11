@@ -4,7 +4,8 @@ on:
   push:
     branches: [ main, master, develop ]
   pull_request:
-    branches: [ main, master, develop ]
+    # feat/** covers PRs stacked on a feature branch.
+    branches: [ main, master, develop, 'feat/**' ]
 
 jobs:
   analyze:
@@ -70,11 +71,12 @@ jobs:
         run: dart test
         working-directory: packages/dart_sdk
 
-      # Flutter web compiles with dart2js, where ints are doubles: assignment
-      # and holdout decisions must match the VM there too. Suites that read
-      # fixtures through dart:io can't run on this platform.
-      - name: Test dart_sdk assignment under dart2js
-        run: dart test -p node test/internal test/context_holdout_test.dart test/nested_close_test.dart
+      # Flutter web compiles with dart2js, where ints are doubles: holdout
+      # decisions must match the VM there too (test/internal runs in
+      # test_web). Suites that read fixtures through dart:io can't run on
+      # this platform.
+      - name: Test dart_sdk holdouts under dart2js
+        run: dart test -p node test/context_holdout_test.dart test/nested_close_test.dart
         working-directory: packages/dart_sdk
 
       - name: Validate dart_sdk package
@@ -120,20 +122,21 @@ jobs:
         run: dart pub get
         working-directory: packages/dart_sdk
 
-      # Flutter Web runs the SDK compiled to JavaScript, where every number is
-      # a double. These tests check that hashing and assignment give the same
-      # result there as on the VM and in the JavaScript SDK (reference vectors),
-      # plus the numeric UID hash input and assign-rule variants.
-      - name: Test hashing and assignment compiled to JavaScript
+      # On the web an int is a JavaScript number: the hashing, assignment
+      # (reference vectors from the JavaScript SDK, numeric UID hash input,
+      # assign-rule variants), the switchback golden vectors (64-bit seeds and
+      # periods) and the switchback cluster rule must give the VM's results.
+      # These suites do not use dart:io.
+      - name: Test dart_sdk on node and Chrome
         run: >-
-          dart test -p node
-          test/internal/hashing/hashing_platform_test.dart
-          test/internal/hashing/cross_platform_assignment_test.dart
-          test/internal/hashing/md5_test.dart
-          test/internal/hashing/murmur3_32_test.dart
-          test/internal/variant_assigner_test.dart
+          dart test -p node,chrome
+          test/internal
           test/cross_platform_context_test.dart
           test/assignment_rules_platform_test.dart
+          test/context_switchback_test.dart
+          test/context_switchback_cluster_test.dart
+          test/context_switchback_cluster_rule_test.dart
+          test/switchback_model_test.dart
         working-directory: packages/dart_sdk
 
   test_min_sdk:

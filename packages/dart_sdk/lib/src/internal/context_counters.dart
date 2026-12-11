@@ -21,6 +21,16 @@ class ContextCounters {
 
   static int holdoutSetComparisons = 0;
 
+  static int switchbackPeriodLookups = 0;
+
+  static int switchbackServingResolutions = 0;
+
+  static int slowAssignmentLookups = 0;
+
+  static int keyOrderScans = 0;
+
+  static int ruleEvaluations = 0;
+
   static int modelFieldProbes = 0;
 
   static void reset() {
@@ -33,6 +43,11 @@ class ContextCounters {
     variableCandidateLookups = 0;
     assignmentLookups = 0;
     holdoutSetComparisons = 0;
+    switchbackPeriodLookups = 0;
+    switchbackServingResolutions = 0;
+    slowAssignmentLookups = 0;
+    keyOrderScans = 0;
+    ruleEvaluations = 0;
     modelFieldProbes = 0;
   }
 }

@@ -276,43 +276,64 @@ void main() {
     // Each accessor alone, used twice on a fresh object, probes the private
     // field once through the shared probe. One that probes on its own (a
     // per-access try/catch) records no probe and fails here.
-    final accessors = <String, void Function(Experiment)>{
-      'assignmentRules read': (experiment) {
-        expect(experiment.assignmentRules, isNull);
-        expect(experiment.assignmentRules, isNull);
-      },
-      'assignmentRules write': (experiment) {
-        experiment.assignmentRules = '{}';
-        experiment.assignmentRules = '{}';
-      },
-      'customFieldValues read': (experiment) {
-        expect(experiment.customFieldValues, isNull);
-        expect(experiment.customFieldValues, isNull);
-      },
-      'customFieldValues write': (experiment) {
-        experiment.customFieldValues = null;
-        experiment.customFieldValues = null;
-      },
-      'holdoutIds read': (experiment) {
-        expect(experiment.holdoutIds, isNull);
-        expect(experiment.holdoutIds, isNull);
-      },
-      'holdoutIds write': (experiment) {
-        experiment.holdoutIds = [1];
-        experiment.holdoutIds = [1];
-      },
-      'holdoutType read': (experiment) {
-        expect(experiment.holdoutType, isNull);
-        expect(experiment.holdoutType, isNull);
-      },
-      'holdoutType write': (experiment) {
-        experiment.holdoutType = 'full';
-        experiment.holdoutType = 'full';
-      },
+    void read(Object? Function(Experiment) get) {
+      final experiment = LegacyExperiment();
+      get(experiment);
+      get(experiment);
+    }
+
+    void write(void Function(Experiment) set) {
+      final experiment = LegacyExperiment();
+      set(experiment);
+      set(experiment);
+    }
+
+    final accessors = <String, void Function()>{
+      'assignmentRules get': () => read((e) => e.assignmentRules),
+      'assignmentRules set': () => write((e) => e.assignmentRules = '{}'),
+      'customFieldValues get': () => read((e) => e.customFieldValues),
+      'customFieldValues set': () => write((e) => e.customFieldValues = null),
+      'holdoutIds get': () => read((e) => e.holdoutIds),
+      'holdoutIds set': () => write((e) => e.holdoutIds = [1]),
+      'holdoutType get': () => read((e) => e.holdoutType),
+      'holdoutType set': () => write((e) => e.holdoutType = 'full'),
+      'randomizationType get': () => read((e) => e.randomizationType),
+      'randomizationType set': () =>
+          write((e) => e.randomizationType = 'switchback'),
+      'switchbackClusters get': () => read((e) => e.switchbackClusters),
+      'switchbackClusters set': () =>
+          write((e) => e.switchbackClusters = {'user_id': 'city'}),
+      'switchbackClusterValues get': () =>
+          read((e) => e.switchbackClusterValues),
+      'switchbackClusterValues set': () =>
+          write((e) => e.switchbackClusterValues = ['a']),
+      'switchbackStartAt get': () => read((e) => e.switchbackStartAt),
+      'switchbackStartAt set': () => write((e) => e.switchbackStartAt = 0),
+      'switchbackPeriodMs get': () => read((e) => e.switchbackPeriodMs),
+      'switchbackPeriodMs set': () =>
+          write((e) => e.switchbackPeriodMs = 3600000),
+      'switchbackCarryoverDurationMs get': () =>
+          read((e) => e.switchbackCarryoverDurationMs),
+      'switchbackCarryoverDurationMs set': () =>
+          write((e) => e.switchbackCarryoverDurationMs = 0),
+      'switchbackBurnInDurationMs get': () =>
+          read((e) => e.switchbackBurnInDurationMs),
+      'switchbackBurnInDurationMs set': () =>
+          write((e) => e.switchbackBurnInDurationMs = 0),
+      'switchbackBurnOutDurationMs get': () =>
+          read((e) => e.switchbackBurnOutDurationMs),
+      'switchbackBurnOutDurationMs set': () =>
+          write((e) => e.switchbackBurnOutDurationMs = 0),
+      'switchbackDesignType get': () => read((e) => e.switchbackDesignType),
+      'switchbackDesignType set': () =>
+          write((e) => e.switchbackDesignType = 'balanced_block'),
+      'switchbackEstimand get': () => read((e) => e.switchbackEstimand),
+      'switchbackEstimand set': () =>
+          write((e) => e.switchbackEstimand = 'ate'),
     };
     for (final entry in accessors.entries) {
       ContextCounters.reset();
-      entry.value(LegacyExperiment());
+      entry.value();
       expect(ContextCounters.modelFieldProbes, 1, reason: entry.key);
     }
   });
