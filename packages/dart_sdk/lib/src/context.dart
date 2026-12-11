@@ -562,7 +562,6 @@ class Context {
             return;
           }
           refreshing_ = false;
-          // An override may ignore the payload without installing data.
           final bool installed = _dataGeneration != dataGeneration;
           if (installed) {
             _refreshInstalled = true;
@@ -2176,11 +2175,10 @@ class Assignment {
 /// [applies] is whether the switchback has a linked unit, i.e. whether the
 /// Collector lists an assignment. Not exported from the package.
 class SwitchbackResolution {
-  SwitchbackResolution._(this.unitType, this.assigned, this.eligible,
-      this.fullOn, this.ruleOverride, this.silent, this.applies);
+  SwitchbackResolution._(this.unitType, this.eligible, this.fullOn,
+      this.ruleOverride, this.silent, this.applies);
 
   final String? unitType;
-  final bool assigned;
   final bool eligible;
   final bool fullOn;
   final bool ruleOverride;
@@ -2205,7 +2203,6 @@ SwitchbackResolution? switchbackResolutionForTest(
   }
   return SwitchbackResolution._(
     assignment.unitType,
-    assignment.assigned,
     assignment.eligible,
     assignment.fullOn,
     assignment._ruleOverride,

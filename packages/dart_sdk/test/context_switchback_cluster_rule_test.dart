@@ -284,16 +284,15 @@ void main() {
   test('aNumericServingUnitIsHashedLikeItsHashInput', () async {
     const key = 's-18';
     final attributes = {'session_store': key, 'profile': store(key)};
+    experiment.trafficSplit = [0.5, 0.5];
     for (final withRule in [false, true]) {
+      experiment.assignmentRules = withRule
+          ? '{"rules":[{"type":"split","environments":[],"percentages":"34/33/33"}]}'
+          : null;
       for (int trafficSeed = 0; trafficSeed < 6; ++trafficSeed) {
+        experiment.trafficSeedLo = trafficSeed;
         final results = <List<Object?>>[];
         for (final Object uid in <Object>[125.75, '126']) {
-          experiment
-            ..trafficSplit = [0.5, 0.5]
-            ..trafficSeedLo = trafficSeed
-            ..assignmentRules = withRule
-                ? '{"rules":[{"type":"split","environments":[],"percentages":"34/33/33"}]}'
-                : null;
           final assignment = (await sbc(attributes, {session: uid}))!;
           results.add([
             assignment.unit,
@@ -505,7 +504,6 @@ void main() {
     return (nowMs - start) ~/ periodMs;
   }
 
-  // The expected variant (key) and eligibility (value).
   MapEntry<int, bool> oracle(Experiment e, String uid, String? key, int nowMs) {
     final int? periodIndex = oraclePeriodIndex(e, nowMs);
     if (key == null || periodIndex == null) {

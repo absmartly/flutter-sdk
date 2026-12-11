@@ -8,7 +8,6 @@ import 'context_counters.dart';
 // The path from the payload root to a value: map keys and list indices.
 typedef JsonPath = List<Object>;
 
-// A "switchbackClusters" object's path and its keys in wire order.
 class ClusterKeyOrder {
   const ClusterKeyOrder(this.path, this.keys);
 
@@ -63,7 +62,7 @@ bool _isArrayIndex(final Object? key) {
 // Re-keys each "switchbackClusters" map of [decoded] at a recorded path in
 // that path's wire order. A path that does not lead to a map with exactly
 // the recorded keys is left as decoded.
-dynamic withSwitchbackClusterKeyOrder(
+void withSwitchbackClusterKeyOrder(
     final dynamic decoded, final List<ClusterKeyOrder> orders) {
   for (final ClusterKeyOrder entry in orders) {
     final JsonPath path = entry.path;
@@ -90,7 +89,6 @@ dynamic withSwitchbackClusterKeyOrder(
       node[key] = copy[key];
     }
   }
-  return decoded;
 }
 
 class _Scanner {

@@ -196,7 +196,6 @@ class Harness {
   Future<Context> create(ContextData data,
       {Map<String, Object>? units,
       Map<String, dynamic>? attributes,
-      AudienceMatcher? audienceMatcher,
       bool clusterAttribute = true,
       String? application,
       String? environment}) async {
@@ -209,7 +208,7 @@ class Harness {
         dataProvider,
         publisher,
         DefaultVariableParser(),
-        audienceMatcher ?? AudienceMatcher(DefaultAudienceDeserializer()),
+        AudienceMatcher(DefaultAudienceDeserializer()),
         capture,
         application: application,
         environment: environment);

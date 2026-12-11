@@ -271,16 +271,32 @@ void main() {
     exposure.ruleOverride = true;
     expect(exposure.ruleOverride, isTrue);
     expect(exposure.ruleOverride, isTrue);
-    final experiment = LegacyExperiment();
-    experiment.assignmentRules = '{}';
-    expect(experiment.assignmentRules, '{}');
-    expect(experiment.customFieldValues, isNull);
-    experiment.holdoutIds = [1];
-    expect(experiment.holdoutIds, [1]);
-    experiment.randomizationType = 'switchback';
-    expect(experiment.randomizationType, 'switchback');
-    expect(experiment.switchbackPeriodMs, isNull);
-    expect(ContextCounters.modelFieldProbes, 2);
+    expect(ContextCounters.modelFieldProbes, 1);
+
+    // Each group of fields alone, on a fresh object, probes the private field
+    // once: none may probe again on later accesses.
+    final readers = <String, void Function(Experiment)>{
+      'rules': (experiment) {
+        experiment.assignmentRules = '{}';
+        expect(experiment.assignmentRules, '{}');
+        expect(experiment.customFieldValues, isNull);
+      },
+      'holdouts': (experiment) {
+        experiment.holdoutIds = [1];
+        expect(experiment.holdoutIds, [1]);
+        expect(experiment.holdoutType, isNull);
+      },
+      'switchback': (experiment) {
+        experiment.randomizationType = 'switchback';
+        expect(experiment.randomizationType, 'switchback');
+        expect(experiment.switchbackPeriodMs, isNull);
+      },
+    };
+    for (final entry in readers.entries) {
+      ContextCounters.reset();
+      entry.value(LegacyExperiment());
+      expect(ContextCounters.modelFieldProbes, 1, reason: entry.key);
+    }
   });
 
   test('a model that fakes the SDK runtimeType cannot affect SDK models', () {

@@ -342,7 +342,6 @@ class MyContext implements Context {
   Timer? refreshTimer_;
 }
 
-// Every public member of the released ABSmartlyConfig.
 class ImplABSmartlyConfig implements ABSmartlyConfig {
   @override
   ABSmartlyConfig setClient(Client client) => this;

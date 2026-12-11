@@ -14,13 +14,13 @@ class DefaultContextDataDeserializer implements ContextDataDeserializer {
       final List<int> bytes, final int offset, final int length) {
     try {
       var data = utf8.decode(bytes);
-      dynamic decoded = jsonDecode(data);
+      final dynamic decoded = jsonDecode(data);
       if (_isWeb && hasReorderedSwitchbackClusters(decoded)) {
         // switchbackClusters order is semantic: restore the wire order a
         // unit type with an integer-like name would lose.
         final orders = switchbackClusterKeyOrders(data);
         if (orders != null && orders.isNotEmpty) {
-          decoded = withSwitchbackClusterKeyOrder(decoded, orders);
+          withSwitchbackClusterKeyOrder(decoded, orders);
         }
       }
       var contextData = ContextData.fromMap(decoded);

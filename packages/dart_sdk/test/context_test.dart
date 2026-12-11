@@ -2301,7 +2301,6 @@ void main() {
 
       await context.refresh();
 
-      // Verify event logger was called for the refresh event
       verify(eventLogger.handleEvent(context, EventType.refresh, refreshData))
           .called(1);
     });
