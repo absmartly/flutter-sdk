@@ -32,9 +32,14 @@ class _BoundaryClock extends Clock {
   static const int hour = 3600000;
   int now = anchor;
   int? nextRead;
+  // Readings returned, in order, before [nextRead] and [now].
+  final List<int> reads = [];
 
   @override
   int millis() {
+    if (reads.isNotEmpty) {
+      return reads.removeAt(0);
+    }
     final next = nextRead;
     nextRead = null;
     return next ?? now;
@@ -68,6 +73,22 @@ class _InheritingContext extends Context {
             DefaultVariableParser(),
             AudienceMatcher(DefaultAudienceDeserializer()),
             null);
+}
+
+// Reads another experiment through the SDK, then its own one twice; the
+// test's clock crosses a period boundary between its two own reads.
+class _TwoReadContext extends _InheritingContext {
+  _TwoReadContext(Clock clock, ContextConfig config, ContextData data,
+      ContextPublisher publisher)
+      : super(clock, config, data, publisher);
+
+  @override
+  int getTreatment(String experimentName) {
+    super.getTreatment('other');
+    final int variant = super.getTreatment(experimentName);
+    super.getTreatment(experimentName);
+    return variant;
+  }
 }
 
 // A customer subclass that overrides getTreatment.
@@ -122,10 +143,10 @@ void main() {
     expect(find.text('1'), findsOneWidget);
     expect(captured, equals({'price': 20}));
   });
-  for (final inheriting in [false, true]) {
+  for (final kind in ['base', 'inheriting', 'two reads']) {
     testWidgets(
         'TreatmentBuilder pairs variant and variables at a period boundary'
-        '${inheriting ? ' for an inheriting Context subclass' : ''}',
+        '${kind == 'base' ? '' : ' for a $kind Context subclass'}',
         (tester) async {
       final clock = _BoundaryClock();
       final publisher = _Publisher();
@@ -148,21 +169,27 @@ void main() {
       final data = ContextData.fromMap({
         'experiments': [map]
       });
-      final Context context = inheriting
+      final Context context = kind == 'inheriting'
           ? _InheritingContext(clock, config, data, publisher)
-          : Context.create(
-              clock,
-              config,
-              Completer<ContextData>()..complete(data),
-              _DataProvider(),
-              publisher,
-              DefaultVariableParser(),
-              AudienceMatcher(DefaultAudienceDeserializer()),
-              null);
+          : kind == 'two reads'
+              ? _TwoReadContext(clock, config, data, publisher)
+              : Context.create(
+                  clock,
+                  config,
+                  Completer<ContextData>()..complete(data),
+                  _DataProvider(),
+                  publisher,
+                  DefaultVariableParser(),
+                  AudienceMatcher(DefaultAudienceDeserializer()),
+                  null);
       context.setAttribute('city', 'store-42');
       await context.waitUntilReady();
       clock.now = _BoundaryClock.anchor + _BoundaryClock.hour;
-      clock.nextRead = clock.now - 1;
+      if (kind == 'two reads') {
+        clock.reads.addAll([clock.now - 1, clock.now - 1]);
+      } else {
+        clock.nextRead = clock.now - 1;
+      }
       final sdk = ABSmartly(ABSmartlyConfig.create()
         ..setClient(Client.create(ClientConfig()
           ..setEndpoint('https://test.absmartly.io/v1')
@@ -187,7 +214,11 @@ void main() {
       expect(renderedVariant, 0);
       expect(renderedVariables, {'price': 0});
       await context.publish();
-      expect(publisher.events.single.exposures.single.variant, renderedVariant);
+      expect(
+          publisher.events.single.exposures
+              .firstWhere((exposure) => exposure.name == 'sb')
+              .variant,
+          renderedVariant);
     });
   }
   testWidgets(

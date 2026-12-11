@@ -309,7 +309,9 @@ class Context {
       _triggerExposures(assignment);
     }
 
-    if (_capturingTreatment) {
+    if (_capturingTreatment &&
+        _capturedTreatment == null &&
+        assignment.name == _capturingName) {
       _capturedTreatment = assignment;
     }
     return assignment.variant;
@@ -1993,6 +1995,7 @@ class Context {
   final Set<Future<void>> _inFlightFlushes = <Future<void>>{};
   // Set while exposedTreatmentWithVariables reads through getTreatment.
   bool _capturingTreatment = false;
+  String? _capturingName;
   Assignment? _capturedTreatment;
   int _nestedFailures = 0;
   Object? _nestedError;
@@ -2279,28 +2282,31 @@ class _HoldoutAssignment {
 /// that implements [Context]) they are read through `getAssignment`.
 MapEntry<int, Map<String, dynamic>> exposedTreatmentWithVariables(
     final Context context, final String experimentName) {
-  final bool capturing = _startCapture(context);
+  final bool capturing = _startCapture(context, experimentName);
   try {
     final int variant = context.getTreatment(experimentName);
     final Assignment? resolved = capturing ? context._capturedTreatment : null;
     return MapEntry(
         variant,
-        resolved != null && resolved.name == experimentName
+        resolved != null
             ? resolved.variables
             : context.getAssignment(experimentName).variables);
   } finally {
     if (capturing) {
       context._capturingTreatment = false;
+      context._capturingName = null;
       context._capturedTreatment = null;
     }
   }
 }
 
 // Whether [context] has the SDK's capture fields; a class that implements
-// Context in another library does not.
-bool _startCapture(final Context context) {
+// Context in another library does not. Only the first resolution of
+// [experimentName] is kept, so later reads in the same call cannot replace it.
+bool _startCapture(final Context context, final String experimentName) {
   try {
     context._capturingTreatment = true;
+    context._capturingName = experimentName;
     context._capturedTreatment = null;
     return true;
   } on NoSuchMethodError {
