@@ -7,7 +7,6 @@ import 'dart:async';
 // forward compatibility, customer `implements` compatibility and the publish
 // bytes of payloads without switchbacks.
 import 'dart:convert';
-import 'dart:io';
 import 'dart:isolate';
 
 import 'package:absmartly_dart/absmartly_dart.dart';
@@ -124,8 +123,7 @@ void main() {
       'custom_fields_context',
     ]) {
       test(fixture, () async {
-        final golden = File('test/resources/publish_golden/$fixture.txt')
-            .readAsStringSync();
+        final golden = publishGolden(fixture);
         final payload = await getResourceBytes('$fixture.json');
 
         ContextCounters.reset();

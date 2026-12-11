@@ -327,13 +327,11 @@ class Context {
     return assignment;
   }
 
-  // A suppressed experiment publishes no exposure of its own; the holdouts
-  // that cover it publish theirs (JS context.ts _triggerExposures).
   void _triggerExposures(final Assignment assignment) {
     if (!assignment._suppressed ||
         assignment.overridden ||
         assignment._ruleOverride) {
-      queueExposure(assignment);
+      _queueExposure(assignment);
     } else {
       assignment.exposed = true;
     }
@@ -407,7 +405,7 @@ class Context {
     setTimeout();
   }
 
-  void queueExposure(final Assignment assignment) {
+  void _queueExposure(final Assignment assignment) {
     if (!assignment.exposed) {
       assignment.exposed = true;
       // A switchback the Collector records nothing for publishes nothing.
@@ -466,7 +464,7 @@ class Context {
       // This matches JavaScript SDK behavior - exposure is logged even when user
       // is not in traffic (eligible=false) to record that the variable was accessed
       if (!assignment.exposed) {
-        queueExposure(assignment);
+        _queueExposure(assignment);
       }
       if (assignment.variables.containsKey(key)) {
         return assignment.variables[key];
@@ -598,7 +596,25 @@ class Context {
     return Future.value();
   }
 
-  Future<void> close() {
+  Future<void> close() =>
+      _publisherRunning ? _close() : _close().then((_) => _settle());
+
+  // An app-side close also waits for batches that a close started inside the
+  // publisher did not, and sends what a failed one put back, so success means
+  // nothing is left to deliver. If that fails, the context reopens with the
+  // events queued, as after a failed final publish.
+  Future<void> _settle() {
+    if (pendingCount_ == 0 && _inFlightFlushes.isEmpty) {
+      return Future.value();
+    }
+    return flush().then((_) => _settle(), onError: (exception) {
+      closed_ = false;
+      _closeFailed = true;
+      return Future<void>.error(exception);
+    });
+  }
+
+  Future<void> _close() {
     if (closed_) {
       return Future.value();
     }
@@ -610,8 +626,6 @@ class Context {
 
     clearRefreshTimer();
 
-    // A flush may be in flight with the queue already drained, so only take
-    // the fast path when nothing is pending and nothing is being published.
     if (pendingCount_ == 0 && _inFlightFlushes.isEmpty && !_publisherRunning) {
       closed_ = true;
       logEvent(EventType.close, null);
@@ -628,18 +642,8 @@ class Context {
     // which may itself wait for close() (JS context.ts _flush). It settles one
     // microtask later than JS, so a read still in progress is drained too.
     final bool fromPublisher = _publisherRunning;
-    Future<void> drain() {
-      if (fromPublisher) {
-        return _flushBatch().then((_) => pendingCount_ > 0 ? drain() : null);
-      }
-      final List<Future<void>> inFlight = List.of(_inFlightFlushes);
-      if (inFlight.isNotEmpty) {
-        return Future.wait(
-                inFlight.map((future) => future.then((_) {}, onError: (_) {})))
-            .then((_) => drain());
-      }
-      return flush().then((_) => pendingCount_ > 0 ? drain() : null);
-    }
+    Future<void> drain() => (fromPublisher ? _flushBatch() : flush())
+        .then((_) => pendingCount_ > 0 ? drain() : null);
 
     drain().then((_) {
       closing_ = false;
@@ -661,14 +665,16 @@ class Context {
     return closing.future;
   }
 
+  // Outside the publisher, waits for every batch already sent, nested ones
+  // included, then sends what is queued, including a failed batch's events
+  // (JS context.ts _flushPromise). Inside it, sends at once, since the
+  // pending publish may itself wait for this one.
   Future<void> flush() {
     clearTimeout();
-
-    // One publish at a time: a second caller waits for the in-flight one and
-    // then flushes whatever was queued meanwhile (JS context.ts _flushPromise).
-    final Future<void>? inFlight = _flushFuture;
-    if (inFlight != null && !_publisherRunning) {
-      return inFlight.then((_) => flush(), onError: (_) => flush());
+    if (!_publisherRunning && _inFlightFlushes.isNotEmpty) {
+      return Future.wait(List.of(_inFlightFlushes)
+              .map((future) => future.then((_) {}, onError: (_) {})))
+          .then((_) => flush());
     }
     return _flushBatch();
   }
@@ -701,16 +707,10 @@ class Context {
     // Recorded before the publisher runs: an error logger that retries from
     // restore() then waits for this flush, and close() waits for the retry.
     final Future<void> future = result.future;
-    if (!_publisherRunning) {
-      _flushFuture = future;
-    }
     _inFlightFlushes.add(future);
-    future.then((_) {}, onError: (_) {}).whenComplete(() {
-      _inFlightFlushes.remove(future);
-      if (identical(_flushFuture, future)) {
-        _flushFuture = null;
-      }
-    });
+    future
+        .then((_) {}, onError: (_) {})
+        .whenComplete(() => _inFlightFlushes.remove(future));
 
     void restore(dynamic error) {
       exposures_.insertAll(0, exposures);
@@ -1237,6 +1237,9 @@ class Context {
         return false;
       }
     }
+    // Later reads of this install match by identity. The holdouts the arms
+    // were resolved with are kept for publishing.
+    assignment._holdoutsSeen = fresh;
     return true;
   }
 
@@ -1379,7 +1382,7 @@ class Context {
     final ExperimentVariables? experiment = getExperiment(experimentName);
 
     // A switchback reads the clock once per resolution: the reading selects
-    // the period slot and stamps the exposure (see queueExposure). Each
+    // the period slot and stamps the exposure (see _queueExposure). Each
     // period has its own slot, keyed by name + U+001F + period index; the
     // bare name holds a unit experiment, or a switchback before its anchor or
     // with an unservable schedule.
@@ -1425,6 +1428,7 @@ class Context {
               (index) => _getHoldoutAssignment(holdouts[index], unitType),
               growable: false);
       assignment._holdouts = holdouts;
+      assignment._holdoutsSeen = holdouts;
       assignment._holdoutIdentity = [
         for (final ContextHoldout holdout in holdouts) ...[
           holdout.id,
@@ -1563,7 +1567,7 @@ class Context {
       return assignment.overridden &&
           assignment.variant == override &&
           (experiment == null ||
-              identical(experiment._holdouts, assignment._holdouts) ||
+              identical(experiment._holdouts, assignment._holdoutsSeen) ||
               _holdoutSetMatches(experiment, assignment));
     } else if (experiment == null) {
       return !assignment.assigned && !assignment._ruleOverride;
@@ -1573,7 +1577,7 @@ class Context {
         custom == assignment.variant) {
       return experimentMatches(experiment.data, assignment) &&
           _audienceMatches(experiment, assignment) &&
-          (identical(experiment._holdouts, assignment._holdouts) ||
+          (identical(experiment._holdouts, assignment._holdoutsSeen) ||
               _holdoutSetMatches(experiment, assignment));
     }
     return false;
@@ -1589,7 +1593,7 @@ class Context {
           (experiment == null
               ? !assignment._switchback
               : _switchbackConfigMatches(experiment, assignment) &&
-                  (identical(experiment._holdouts, assignment._holdouts) ||
+                  (identical(experiment._holdouts, assignment._holdoutsSeen) ||
                       _holdoutSetMatches(experiment, assignment)));
     } else if (experiment == null) {
       return !assignment.assigned && !assignment._ruleOverride;
@@ -1613,15 +1617,12 @@ class Context {
                   assignment._switchbackServing?.status !=
                       SwitchbackStatus.eligible) ||
               _audienceMatches(experiment, assignment)) &&
-          (identical(experiment._holdouts, assignment._holdouts) ||
+          (identical(experiment._holdouts, assignment._holdoutsSeen) ||
               _holdoutSetMatches(experiment, assignment));
     }
     return false;
   }
 
-  // The first candidate the unit is assigned to, overridden into or given by a
-  // rule. Variable reads on a key a holdout covers select through
-  // _resolveVariableValue instead.
   Assignment? getVariableAssignment(final String key) {
     final List<ExperimentVariables>? keyExperimentVariables =
         getVariableExperiments(key);
@@ -1925,7 +1926,6 @@ class Context {
   final Map<String, Uint8List> hashedUnits_ = {};
   final Map<String, VariantAssigner> assigners_ = {};
   final Map<String, Assignment> assignmentCache_ = {};
-  // Keyed by holdout id, then unit type.
   final Map<int, Map<String, _HoldoutAssignment>> _holdoutAssignmentCache = {};
   final Map<String, _SwitchbackEpoch> _switchbackEpochs = {};
   int _switchbackGenerationCounter = 0;
@@ -1962,7 +1962,6 @@ class Context {
   Completer<void>? readyFuture_;
   Completer<void>? closingFuture_;
   Completer<void>? refreshFuture_;
-  Future<void>? _flushFuture;
   final Set<Future<void>> _inFlightFlushes = <Future<void>>{};
   Timer? timeout_;
   Timer? refreshTimer_;
@@ -2144,6 +2143,8 @@ class Assignment {
   // The covering holdouts and their arms when this was resolved; an arm is
   // null when the unit was not set.
   List<ContextHoldout>? _holdouts;
+  // The installed list last matched against this assignment.
+  List<ContextHoldout>? _holdoutsSeen;
   List<int>? _holdoutIdentity;
   List<_HoldoutAssignment?>? _holdoutAssignments;
   Map<String, dynamic> variables = {};

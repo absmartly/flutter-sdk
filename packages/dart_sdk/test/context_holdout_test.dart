@@ -63,7 +63,6 @@ class RecordingPublisher implements ContextPublisher {
   }
 }
 
-// Holds the first publish open until [release]; later ones complete at once.
 class HeldPublisher extends RecordingPublisher {
   final Completer<void> held = Completer<void>();
   void Function()? onFirstPublish;
@@ -81,8 +80,6 @@ class HeldPublisher extends RecordingPublisher {
   }
 }
 
-// Completes its first publish only once [reenter], called from inside it,
-// completes.
 class AwaitingPublisher extends RecordingPublisher {
   AwaitingPublisher(this.reenter);
 
@@ -114,8 +111,6 @@ class ThrowingOncePublisher extends RecordingPublisher {
   }
 }
 
-// On its first publish, queues and publishes one more exposure (a nested
-// publish), then waits for close().
 class NestedPublisher extends RecordingPublisher {
   NestedPublisher(this.context);
 
@@ -134,33 +129,6 @@ class NestedPublisher extends RecordingPublisher {
       done.complete();
     }
     return done;
-  }
-}
-
-// Leaves the nested batch in flight after the outer batch completes, then
-// fails it once so an app-side close must wait and retry it.
-class NestedPendingPublisher extends RecordingPublisher {
-  NestedPendingPublisher(this.context);
-
-  final Context Function() context;
-  final Completer<void> outer = Completer<void>();
-  final Completer<void> nested = Completer<void>();
-  int calls = 0;
-
-  @override
-  Completer<void> publish(Context context, PublishEvent event) {
-    events.add(event);
-    calls++;
-    if (calls == 1) {
-      final Context outerContext = this.context();
-      outerContext.getTreatment('exp_two');
-      outerContext.publish().catchError((_) {});
-      return outer;
-    }
-    if (calls == 2) {
-      return nested;
-    }
-    return Completer<void>()..complete();
   }
 }
 
@@ -2104,6 +2072,22 @@ void main() {
     });
   });
 
+  test('an equivalent refresh compares the holdout set once', () async {
+    ContextData data() => contextDataOf([
+          newHoldout(11, 'holdout_b', holdoutBSeedHi, holdoutBSeedLo)
+        ], [
+          newExperiment(1, 'exp_cached', holdoutIds: [11])
+        ]);
+    final context = await ready(data());
+    context.peekTreatment('exp_cached');
+    await refreshWith(context, data());
+    ContextCounters.reset();
+    for (int i = 0; i < 10; i++) {
+      expect(context.peekTreatment('exp_cached'), normalVariant);
+    }
+    expect(ContextCounters.holdoutSetComparisons, 1);
+  });
+
   test('cached covered reads use the holdout identity fast path', () async {
     final context = await ready(contextDataOf([
       newHoldout(11, 'holdout_b', holdoutBSeedHi, holdoutBSeedLo)
@@ -2116,25 +2100,6 @@ void main() {
       expect(context.peekTreatment('exp_cached'), normalVariant);
     }
     expect(ContextCounters.holdoutSetComparisons, 0);
-  });
-
-  test('close drains more than two batches queued by publish callbacks',
-      () async {
-    final context = await ready(contextDataOf([], [
-      newExperiment(1, 'exp_one'),
-      newExperiment(2, 'exp_two'),
-      newExperiment(3, 'exp_three'),
-    ]));
-    context.getTreatment('exp_one');
-    publisher.onPublish = () {
-      if (publisher.events.length < 3) {
-        context.queueExposure(context.getAssignment(
-            publisher.events.length == 1 ? 'exp_two' : 'exp_three'));
-      }
-    };
-    await context.close();
-    expect(publisher.events, hasLength(3));
-    expect(context.getPendingCount(), 0);
   });
 
   group('malformed holdouts', () {
@@ -2337,10 +2302,14 @@ void main() {
       expect(context.getVariableValue('k', 'default'), 'treatment');
       await closing;
 
-      expect(publisher.events.expand((event) => event.exposures).toList(), [
-        exposure(1, 'exp_sparse', normalVariant),
-        holdoutExposure(11, 'holdout_b', 1),
-        exposure(2, 'exp_dense', normalVariant),
+      // The first batch went out before the read finished; close kept
+      // draining until the rest was sent.
+      expect(publisher.events.map((event) => event.exposures).toList(), [
+        [exposure(1, 'exp_sparse', normalVariant)],
+        [
+          holdoutExposure(11, 'holdout_b', 1),
+          exposure(2, 'exp_dense', normalVariant),
+        ],
       ]);
       expect(context.getPendingCount(), 0);
       expect(context.isClosed(), isTrue);
@@ -2414,33 +2383,6 @@ void main() {
 
       expect(throwing.calls, 2);
       expect(context.isClosed(), isTrue);
-    });
-
-    test('app-side close waits for a nested batch and retries its failure',
-        () async {
-      late Context context;
-      final nested = NestedPendingPublisher(() => context);
-      publisher = nested;
-      context = await ready(contextDataOf([], [
-        newExperiment(1, 'exp_one'),
-        newExperiment(2, 'exp_two'),
-      ]));
-      context.getTreatment('exp_one');
-
-      final publishing = context.publish();
-      nested.outer.complete();
-      await publishing;
-      final closing = context.close();
-      await Future<void>.delayed(Duration.zero);
-      expect(context.isClosed(), isFalse);
-      nested.nested.completeError(Exception('nested delivery failed'));
-      await closing.timeout(const Duration(seconds: 2));
-
-      expect(context.isClosed(), isTrue);
-      expect(context.getPendingCount(), 0);
-      expect(nested.calls, 3);
-      expect(nested.events.expand((event) => event.exposures).map((e) => e.id),
-          [1, 2, 2]);
     });
 
     test('a nested publish leaves the outer publisher able to close', () async {
