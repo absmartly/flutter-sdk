@@ -91,11 +91,14 @@ class QueuedDataProvider implements ContextDataProvider {
 
 class ExposureCapture implements ContextEventLogger {
   final List<Exposure> exposures = [];
+  // Runs inside the exposure event, as an app's logger may.
+  void Function(Context context, Exposure exposure)? onExposure;
 
   @override
   void handleEvent(Context context, EventType type, dynamic data) {
     if (type == EventType.exposure && data is Exposure) {
       exposures.add(data);
+      onExposure?.call(context, data);
     }
   }
 }

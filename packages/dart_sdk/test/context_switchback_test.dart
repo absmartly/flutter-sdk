@@ -1852,4 +1852,31 @@ void main() {
     expect(await h.publishExposures(context),
         [exposure(1, 'exp_sb', expected2Arms[0], anchor + hour - 1)]);
   });
+
+  // A logger that reads again during the exposure event resolves at a later
+  // clock reading; the pair still comes from the resolution that exposed.
+  for (final reentry in ['getTreatment', 'exposedTreatmentWithVariables']) {
+    test('aTreatmentAndItsVariablesComeFromOnePeriodWhenTheLoggerCalls$reentry',
+        () async {
+      final context = await h.create(dataOf([sb(2, hour)]));
+      var reentered = false;
+      h.capture.onExposure = (ctx, exposure) {
+        if (reentered) {
+          return;
+        }
+        reentered = true;
+        h.clock.nextRead = anchor + hour;
+        if (reentry == 'getTreatment') {
+          ctx.getTreatment('exp_sb');
+        } else {
+          exposedTreatmentWithVariables(ctx, 'exp_sb');
+        }
+      };
+      h.clock.now = anchor + hour;
+      h.clock.nextRead = anchor + hour - 1;
+      final treatment = exposedTreatmentWithVariables(context, 'exp_sb');
+      expect(treatment.key, expected2Arms[0]);
+      expect(treatment.value, {'sb.arm': expected2Arms[0]});
+    });
+  }
 }

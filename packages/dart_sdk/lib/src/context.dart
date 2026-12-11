@@ -305,15 +305,18 @@ class Context {
 
     final Assignment assignment = getAssignment(experimentName);
 
-    if (!assignment.exposed) {
-      _triggerExposures(assignment);
-    }
-
+    // Captured before the exposure is logged, so a logger that reads again
+    // cannot take its place.
     if (_capturingTreatment &&
         _capturedTreatment == null &&
         assignment.name == _capturingName) {
       _capturedTreatment = assignment;
     }
+
+    if (!assignment.exposed) {
+      _triggerExposures(assignment);
+    }
+
     return assignment.variant;
   }
 
@@ -2282,34 +2285,47 @@ class _HoldoutAssignment {
 /// that implements [Context]) they are read through `getAssignment`.
 MapEntry<int, Map<String, dynamic>> exposedTreatmentWithVariables(
     final Context context, final String experimentName) {
-  final bool capturing = _startCapture(context, experimentName);
+  final _Capture? outer = _startCapture(context, experimentName);
   try {
     final int variant = context.getTreatment(experimentName);
-    final Assignment? resolved = capturing ? context._capturedTreatment : null;
+    final Assignment? resolved =
+        outer != null ? context._capturedTreatment : null;
     return MapEntry(
         variant,
         resolved != null
             ? resolved.variables
             : context.getAssignment(experimentName).variables);
   } finally {
-    if (capturing) {
-      context._capturingTreatment = false;
-      context._capturingName = null;
-      context._capturedTreatment = null;
+    if (outer != null) {
+      context._capturingTreatment = outer.capturing;
+      context._capturingName = outer.name;
+      context._capturedTreatment = outer.captured;
     }
   }
 }
 
-// Whether [context] has the SDK's capture fields; a class that implements
-// Context in another library does not. Only the first resolution of
-// [experimentName] is kept, so later reads in the same call cannot replace it.
-bool _startCapture(final Context context, final String experimentName) {
+// The capture state of an enclosing exposedTreatmentWithVariables call (one
+// made by a logger during a read), restored when the inner call ends.
+class _Capture {
+  _Capture(this.capturing, this.name, this.captured);
+
+  final bool capturing;
+  final String? name;
+  final Assignment? captured;
+}
+
+// Starts capturing the first resolution of [experimentName] and returns the
+// state it replaced, or null when [context] has no capture fields (a class
+// that implements Context in another library).
+_Capture? _startCapture(final Context context, final String experimentName) {
   try {
+    final _Capture outer = _Capture(context._capturingTreatment,
+        context._capturingName, context._capturedTreatment);
     context._capturingTreatment = true;
     context._capturingName = experimentName;
     context._capturedTreatment = null;
-    return true;
+    return outer;
   } on NoSuchMethodError {
-    return false;
+    return null;
   }
 }
