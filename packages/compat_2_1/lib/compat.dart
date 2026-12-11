@@ -215,8 +215,6 @@ class MyContext implements Context {
   @override
   int getTreatment(final String experimentName) => throw UnimplementedError();
   @override
-  void queueExposure(final Assignment assignment) => throw UnimplementedError();
-  @override
   int peekTreatment(final String experimentName) => throw UnimplementedError();
   @override
   Map<String, List<String>> getVariableKeys() => throw UnimplementedError();

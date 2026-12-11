@@ -65,8 +65,6 @@ class ContextData {
   }
 }
 
-// Holdouts of a customer class that implements ContextData, which has no
-// private field to hold them.
 final Expando<List<ContextHoldout>> _foreignHoldouts =
     Expando<List<ContextHoldout>>();
 
