@@ -120,34 +120,38 @@ void main() {
     expect(publisher.sent, expectedSent);
   }
 
-  test('an app-side close waits for a nested batch and retries its failure',
+  for (final barrier in ['publish', 'close']) {
+    test(
+        'an app-side $barrier waits for a nested batch and retries its failure',
+        () async {
+      final publisher = await start(publishSecond);
+      // The app's barrier is called while the publisher's own nested batch is
+      // still out, after the batch that sent it was delivered.
+      context.publish().catchError((_) {});
+      publisher.deliveries[0].complete();
+      await Future<void>.delayed(Duration.zero);
+
+      await expectWaitsAndRetries(
+          barrier == 'publish' ? context.publish() : context.close(),
+          publisher.deliveries[1],
+          [
+            ['first'],
+            ['exp', 'second'],
+            ['exp', 'second'],
+          ],
+          publisher);
+      expect(context.isClosed(), barrier == 'close');
+    });
+  }
+
+  test('an app-side publish waits for a batch its publisher sent meanwhile',
       () async {
     final publisher = await start(publishSecond);
     final publishing = context.publish();
     publisher.deliveries[0].complete();
-    await publishing;
 
     await expectWaitsAndRetries(
-        context.close(),
-        publisher.deliveries[1],
-        [
-          ['first'],
-          ['exp', 'second'],
-          ['exp', 'second'],
-        ],
-        publisher);
-    expect(context.isClosed(), isTrue);
-  });
-
-  test('an app-side publish waits for a nested batch and retries its failure',
-      () async {
-    final publisher = await start(publishSecond);
-    final publishing = context.publish();
-    publisher.deliveries[0].complete();
-    await publishing;
-
-    await expectWaitsAndRetries(
-        context.publish(),
+        publishing,
         publisher.deliveries[1],
         [
           ['first'],
