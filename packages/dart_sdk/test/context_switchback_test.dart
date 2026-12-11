@@ -23,6 +23,7 @@ import 'package:absmartly_dart/src/json/experiment_variant.dart';
 import 'package:absmartly_dart/src/json/exposure.dart';
 import 'package:test/test.dart';
 
+import 'legacy_models.dart';
 import 'switchback_test_support.dart';
 
 // Periods 0..11 of the raw cluster key "store-42" under seed (seedHi, seedLo),
@@ -1906,6 +1907,29 @@ void main() {
       });
     }
   }
+
+  // A customer Experiment whose noSuchMethod returns normally: its switchback
+  // fields live in the SDK's per-object storage, and the context serves it as
+  // a switchback.
+  test('aLenientCustomerExperimentIsServedAsASwitchback', () async {
+    final source = sb(2, hour);
+    final experiment = _LenientExperiment(asUnit(sb(2, hour)))
+      ..randomizationType = 'switchback'
+      ..switchbackClusters = source.switchbackClusters
+      ..switchbackStartAt = source.switchbackStartAt
+      ..switchbackPeriodMs = source.switchbackPeriodMs
+      ..switchbackDesignType = source.switchbackDesignType;
+    expect(experiment.randomizationType, 'switchback');
+    expect(experiment.switchbackClusters, source.switchbackClusters);
+    expect(experiment.switchbackPeriodMs, hour);
+
+    final context = await h.create(dataOf([experiment]));
+    h.clock.now = anchor + 10;
+    expect(context.getTreatment('exp_sb'), expected2Arms[0]);
+    final resolution = switchbackResolutionForTest(context, 'exp_sb')!;
+    expect(resolution.applies, isTrue);
+    expect(resolution.unitType, unitType);
+  });
 }
 
 // Reads its own experiment through the SDK twice and returns the first or
@@ -1937,4 +1961,13 @@ class _TwoReadContext extends Context {
     final int second = super.getTreatment(experimentName);
     return returnSecond ? second : first;
   }
+}
+
+// Implements the released Experiment members; anything newer reaches
+// noSuchMethod, which returns null instead of throwing.
+class _LenientExperiment extends LegacyExperiment {
+  _LenientExperiment(Experiment delegate) : super(delegate);
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => null;
 }
