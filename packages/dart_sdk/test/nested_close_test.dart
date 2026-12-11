@@ -167,6 +167,11 @@ void main() {
       if (depth > 0) {
         return Future<void>.error(Exception('nested failed'));
       }
+      // Stops nesting after 20 batches, so an unbounded retry fails the
+      // length check below instead of hanging.
+      if (publisher.events.length > 20) {
+        return Future<void>.error(StateError('runaway retries'));
+      }
       depth++;
       context.track('nested', null);
       context.publish().catchError((_) {});
@@ -186,6 +191,51 @@ void main() {
     expect(error, isNot(isA<TimeoutException>()));
     expect(publisher.events.length, lessThan(10));
     expect(context.getPendingCount(), greaterThan(0));
+  });
+
+  test('an app-side publish succeeds when its nested batches are delivered',
+      () async {
+    final publisher = await start(() {}, held: 0);
+    var depth = 0;
+    var calls = 0;
+    publisher.onPublish = (_) {
+      calls++;
+      if (depth == 0 && calls < 20) {
+        depth++;
+        context.track('nested_$calls', null);
+        context.publish().catchError((_) {});
+        depth--;
+      }
+      // The app keeps tracking while its publish runs.
+      context.track('app_$calls', null);
+      return null;
+    };
+    await context.publish().timeout(const Duration(seconds: 2));
+    expect(calls, lessThan(10));
+  });
+
+  test('an app-side publish does not report an earlier unrelated failure',
+      () async {
+    final publisher = await start(() {}, held: 0);
+    var calls = 0;
+    publisher.onPublish = (_) {
+      calls++;
+      return calls == 1 ? Future<void>.error(Exception('earlier')) : null;
+    };
+    await expectLater(context.publish(), throwsException);
+    var depth = 0;
+    publisher.onPublish = (_) {
+      if (depth == 0) {
+        depth++;
+        context.track('nested', null);
+        context.publish().catchError((_) {});
+        depth--;
+      }
+      return null;
+    };
+    context.track('again', null);
+    await context.publish().timeout(const Duration(seconds: 2));
+    expect(context.getPendingCount(), 0);
   });
 
   test('an app joining a publisher-started close waits for its delivery',
