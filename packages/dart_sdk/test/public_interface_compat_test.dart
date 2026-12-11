@@ -273,26 +273,42 @@ void main() {
     expect(exposure.ruleOverride, isTrue);
     expect(ContextCounters.modelFieldProbes, 1);
 
-    // Each group of fields alone, on a fresh object, probes the private field
-    // once: none may probe again on later accesses.
-    final readers = <String, void Function(Experiment)>{
-      'rules': (experiment) {
-        experiment.assignmentRules = '{}';
-        expect(experiment.assignmentRules, '{}');
+    // Each accessor alone, on a fresh object, probes the private field once
+    // through the shared probe, however often it is used. One that probes on
+    // its own (a per-access try/catch) records no probe and fails here, even
+    // when another accessor's probe has already registered the object.
+    final accessors = <String, void Function(Experiment)>{
+      'rules read': (experiment) {
+        expect(experiment.assignmentRules, isNull);
         expect(experiment.customFieldValues, isNull);
       },
-      'holdouts': (experiment) {
-        experiment.holdoutIds = [1];
-        expect(experiment.holdoutIds, [1]);
+      'rules write': (experiment) {
+        experiment.assignmentRules = '{}';
+        experiment.customFieldValues = null;
+      },
+      'holdouts read': (experiment) {
+        expect(experiment.holdoutIds, isNull);
         expect(experiment.holdoutType, isNull);
       },
-      'switchback': (experiment) {
+      'holdouts write': (experiment) {
+        experiment.holdoutIds = [1];
+        experiment.holdoutType = 'full';
+      },
+      'switchback read': (experiment) {
+        expect(experiment.randomizationType, isNull);
+        expect(experiment.switchbackPeriodMs, isNull);
+      },
+      'switchback write': (experiment) {
+        experiment.randomizationType = 'switchback';
+        experiment.switchbackPeriodMs = 3600000;
+      },
+      'switchback write then read': (experiment) {
         experiment.randomizationType = 'switchback';
         expect(experiment.randomizationType, 'switchback');
         expect(experiment.switchbackPeriodMs, isNull);
       },
     };
-    for (final entry in readers.entries) {
+    for (final entry in accessors.entries) {
       ContextCounters.reset();
       entry.value(LegacyExperiment());
       expect(ContextCounters.modelFieldProbes, 1, reason: entry.key);
