@@ -21,10 +21,10 @@ class _NoHttpClient implements HTTPClient {
   dynamic noSuchMethod(Invocation invocation) => throw UnimplementedError();
 }
 
-late _CloseLog log;
+late _CloseLog _log;
 
 Future<Context> _create(ControlledPublisher publisher) async {
-  log = _CloseLog();
+  _log = _CloseLog();
   final sdk = ABSmartly(ABSmartlyConfig.create()
       .setClient(Client.create(
           ClientConfig.create()
@@ -34,7 +34,7 @@ Future<Context> _create(ControlledPublisher publisher) async {
               .setEnvironment('env'),
           httpClient: _NoHttpClient()))
       .setContextPublisher(publisher)
-      .setContextEventLogger(log));
+      .setContextEventLogger(_log));
   final Context created = sdk.createContextWith(
       ContextConfig.create()
         ..setUnit('session_id', 'u')
@@ -286,7 +286,7 @@ void main() {
       ['first'],
       ['first'],
     ]);
-    expect(log.closes, 1);
+    expect(_log.closes, 1);
   });
 
   test('a publisher-started close retries a failed delivery on its own',
