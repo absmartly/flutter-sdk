@@ -15,6 +15,7 @@ void main() {
     expect(r['configField'],
         {'session_id': '5ebf06d8cb5d8137290c4abb64155584fbdb64d8'});
     expect(r['shouted'], '1000013');
+    expect(r['appHoldouts'], [42]);
     expect(r['subUnits'], {'session_id': 'abc'});
     expect(r['t'], 0);
     expect(r['v'], 'red');

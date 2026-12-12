@@ -271,11 +271,50 @@ void main() {
     exposure.ruleOverride = true;
     expect(exposure.ruleOverride, isTrue);
     expect(exposure.ruleOverride, isTrue);
-    final experiment = LegacyExperiment();
-    experiment.assignmentRules = '{}';
-    expect(experiment.assignmentRules, '{}');
-    expect(experiment.customFieldValues, isNull);
-    expect(ContextCounters.modelFieldProbes, 2);
+    expect(ContextCounters.modelFieldProbes, 1);
+
+    // Each accessor alone, used twice on a fresh object, probes the private
+    // field once through the shared probe. One that probes on its own (a
+    // per-access try/catch) records no probe and fails here.
+    final accessors = <String, void Function(Experiment)>{
+      'assignmentRules read': (experiment) {
+        expect(experiment.assignmentRules, isNull);
+        expect(experiment.assignmentRules, isNull);
+      },
+      'assignmentRules write': (experiment) {
+        experiment.assignmentRules = '{}';
+        experiment.assignmentRules = '{}';
+      },
+      'customFieldValues read': (experiment) {
+        expect(experiment.customFieldValues, isNull);
+        expect(experiment.customFieldValues, isNull);
+      },
+      'customFieldValues write': (experiment) {
+        experiment.customFieldValues = null;
+        experiment.customFieldValues = null;
+      },
+      'holdoutIds read': (experiment) {
+        expect(experiment.holdoutIds, isNull);
+        expect(experiment.holdoutIds, isNull);
+      },
+      'holdoutIds write': (experiment) {
+        experiment.holdoutIds = [1];
+        experiment.holdoutIds = [1];
+      },
+      'holdoutType read': (experiment) {
+        expect(experiment.holdoutType, isNull);
+        expect(experiment.holdoutType, isNull);
+      },
+      'holdoutType write': (experiment) {
+        experiment.holdoutType = 'full';
+        experiment.holdoutType = 'full';
+      },
+    };
+    for (final entry in accessors.entries) {
+      ContextCounters.reset();
+      entry.value(LegacyExperiment());
+      expect(ContextCounters.modelFieldProbes, 1, reason: entry.key);
+    }
   });
 
   test('a model that fakes the SDK runtimeType cannot affect SDK models', () {

@@ -1,0 +1,452 @@
+import 'dart:async';
+
+import 'package:absmartly_dart/absmartly_dart.dart';
+import 'package:test/test.dart';
+
+import 'support/controlled_publisher.dart';
+
+class _CloseLog implements ContextEventLogger {
+  int closes = 0;
+
+  @override
+  void handleEvent(Context context, EventType type, dynamic data) {
+    if (type == EventType.close) {
+      closes++;
+    }
+  }
+}
+
+class _NoHttpClient implements HTTPClient {
+  @override
+  dynamic noSuchMethod(Invocation invocation) => throw UnimplementedError();
+}
+
+late _CloseLog _log;
+
+Future<Context> _create(ControlledPublisher publisher) async {
+  _log = _CloseLog();
+  final sdk = ABSmartly(ABSmartlyConfig.create()
+      .setClient(Client.create(
+          ClientConfig.create()
+              .setEndpoint('http://localhost')
+              .setAPIKey('key')
+              .setApplication('app')
+              .setEnvironment('env'),
+          httpClient: _NoHttpClient()))
+      .setContextPublisher(publisher)
+      .setContextEventLogger(_log));
+  final Context created = sdk.createContextWith(
+      ContextConfig.create()
+        ..setUnit('session_id', 'u')
+        ..setPublishDelay(-1)
+        ..setRefreshInterval(0),
+      ContextData.fromMap({
+        'experiments': [
+          {
+            'id': 1,
+            'name': 'exp',
+            'unitType': 'session_id',
+            'iteration': 1,
+            'seedHi': 0,
+            'seedLo': 0,
+            'split': [0.5, 0.5],
+            'trafficSeedHi': 0,
+            'trafficSeedLo': 0,
+            'trafficSplit': [0.0, 1.0],
+            'fullOnVariant': 0,
+            'applications': [],
+            'variants': [
+              {'name': 'A', 'config': null},
+              {'name': 'B', 'config': null},
+            ],
+          }
+        ]
+      }));
+  await created.waitUntilReady();
+  return created;
+}
+
+// Uses only the public API, so it runs unchanged against 2.2.0, on the VM and
+// under dart2js.
+void main() {
+  late Context context;
+
+  Future<ControlledPublisher> start(void Function() onFirst,
+      {int held = 2, bool failAfterHeld = false}) async {
+    final publisher =
+        ControlledPublisher(held: held, failAfterHeld: failAfterHeld);
+    publisher.onPublish = (call) {
+      if (call == 1) {
+        onFirst();
+      }
+      return null;
+    };
+    context = await _create(publisher);
+    context.track('first', null);
+    return publisher;
+  }
+
+  void publishSecond() {
+    context.getTreatment('exp');
+    context.track('second', null);
+    context.publish().catchError((_) {});
+  }
+
+  // [barrier] must stay pending while [held] is outstanding, then retry its
+  // failed batch and leave nothing queued.
+  Future<void> expectWaitsAndRetries(Future<void> barrier, Completer<void> held,
+      List<List<String>> expectedSent, ControlledPublisher publisher) async {
+    var settled = false;
+    final waiting = barrier.whenComplete(() => settled = true);
+    await Future<void>.delayed(Duration.zero);
+    expect(settled, isFalse);
+    held.completeError(Exception('delivery failed'));
+    await waiting.timeout(const Duration(seconds: 2));
+    expect(context.getPendingCount(), 0);
+    expect(publisher.sent, expectedSent);
+  }
+
+  for (final barrier in ['publish', 'close']) {
+    test(
+        'an app-side $barrier waits for a nested batch and retries its failure',
+        () async {
+      final publisher = await start(publishSecond);
+      // The app's barrier is called while the publisher's own nested batch is
+      // still out, after the batch that sent it was delivered.
+      context.publish().catchError((_) {});
+      publisher.deliveries[0].complete();
+      await Future<void>.delayed(Duration.zero);
+
+      await expectWaitsAndRetries(
+          barrier == 'publish' ? context.publish() : context.close(),
+          publisher.deliveries[1],
+          [
+            ['first'],
+            ['exp', 'second'],
+            ['exp', 'second'],
+          ],
+          publisher);
+      expect(context.isClosed(), barrier == 'close');
+    });
+  }
+
+  test('an app-side publish waits for a batch its publisher sent meanwhile',
+      () async {
+    final publisher = await start(publishSecond);
+    final publishing = context.publish();
+    publisher.deliveries[0].complete();
+
+    await expectWaitsAndRetries(
+        publishing,
+        publisher.deliveries[1],
+        [
+          ['first'],
+          ['exp', 'second'],
+          ['exp', 'second'],
+        ],
+        publisher);
+  });
+
+  test('an app-side publish retries a nested batch that fails first', () async {
+    final publisher = await start(publishSecond);
+    final publishing = context.publish();
+    publisher.deliveries[1].completeError(Exception('nested failed first'));
+    await Future<void>.delayed(Duration.zero);
+    publisher.deliveries[0].complete();
+    await publishing.timeout(const Duration(seconds: 2));
+
+    expect(context.getPendingCount(), 0);
+    expect(publisher.sent, [
+      ['first'],
+      ['exp', 'second'],
+      ['exp', 'second'],
+    ]);
+  });
+
+  test('an app-side publish ends when every nested batch keeps failing',
+      () async {
+    final publisher = await start(() {}, held: 0);
+    // Each top-level batch nests a goal whose delivery always fails, so a
+    // retry of that goal nests (and fails) again.
+    var depth = 0;
+    publisher.onPublish = (_) {
+      if (depth > 0) {
+        return Future<void>.error(Exception('nested failed'));
+      }
+      // Stops nesting after 20 batches, so an unbounded retry fails the
+      // length check below instead of hanging.
+      if (publisher.events.length > 20) {
+        return Future<void>.error(StateError('runaway retries'));
+      }
+      depth++;
+      context.track('nested', null);
+      context.publish().catchError((_) {});
+      depth--;
+      return null;
+    };
+    Object? error;
+    try {
+      await context.publish().timeout(const Duration(seconds: 2));
+    } catch (e) {
+      error = e;
+    }
+
+    // The resent nested goal failed again: the app is told, and the goal
+    // stays queued for its next publish.
+    expect(error, isA<Exception>());
+    expect(error, isNot(isA<TimeoutException>()));
+    expect(publisher.events.length, lessThan(10));
+    expect(context.getPendingCount(), greaterThan(0));
+  });
+
+  test('an app-side publish succeeds when its nested batches are delivered',
+      () async {
+    final publisher = await start(() {}, held: 0);
+    var depth = 0;
+    var calls = 0;
+    publisher.onPublish = (_) {
+      calls++;
+      if (depth == 0 && calls < 20) {
+        depth++;
+        context.track('nested_$calls', null);
+        context.publish().catchError((_) {});
+        depth--;
+      }
+      // The app keeps tracking while its publish runs.
+      context.track('app_$calls', null);
+      return null;
+    };
+    await context.publish().timeout(const Duration(seconds: 2));
+    expect(calls, lessThan(10));
+  });
+
+  test('an app-side publish does not report an earlier nested failure',
+      () async {
+    final publisher = await start(() {}, held: 0);
+    var depth = 0;
+    var nestedToFail = 1 << 30;
+    publisher.onPublish = (_) {
+      if (depth > 0) {
+        return nestedToFail-- > 0
+            ? Future<void>.error(Exception('earlier'))
+            : null;
+      }
+      depth++;
+      context.track('nested', null);
+      context.publish().catchError((_) {});
+      depth--;
+      return null;
+    };
+    // Every nested batch of this call fails, so the call fails with it.
+    await expectLater(context.publish(), throwsException);
+
+    // In the next call only the first nested batch fails; its resend nests a
+    // batch that is delivered, so the call succeeds and the earlier nested
+    // failure is not reported.
+    nestedToFail = 1;
+    context.track('again', null);
+    await context.publish().timeout(const Duration(seconds: 2));
+    expect(context.getPendingCount(), 0);
+  });
+
+  test('an app joining a publisher-started close waits for its delivery',
+      () async {
+    final publisher =
+        await start(() => context.close().catchError((_) {}), held: 1);
+    context.publish().catchError((_) {});
+
+    await expectWaitsAndRetries(
+        context.close(),
+        publisher.deliveries[0],
+        [
+          ['first'],
+          ['first'],
+        ],
+        publisher);
+    expect(context.isClosed(), isTrue);
+  });
+
+  test('a publisher-started close stays closing until its delivery settles',
+      () async {
+    final publisher =
+        await start(() => context.close().catchError((_) {}), held: 1);
+    context.publish().catchError((_) {});
+    await Future<void>.delayed(Duration.zero);
+    expect(context.isClosed(), isFalse);
+    expect(context.isClosing(), isTrue);
+
+    final first = context.close();
+    final second = context.close();
+    publisher.deliveries[0].completeError(Exception('delivery failed'));
+    await Future.wait([first, second]).timeout(const Duration(seconds: 2));
+
+    expect(context.isClosed(), isTrue);
+    expect(context.getPendingCount(), 0);
+    expect(publisher.sent, [
+      ['first'],
+      ['first'],
+    ]);
+    expect(_log.closes, 1);
+  });
+
+  test('a publisher-started close retries a failed delivery on its own',
+      () async {
+    final publisher =
+        await start(() => context.close().catchError((_) {}), held: 1);
+    context.publish().catchError((_) {});
+    publisher.deliveries[0].completeError(Exception('delivery failed'));
+    await Future<void>.delayed(const Duration(milliseconds: 10));
+
+    expect(context.isClosed(), isTrue);
+    expect(context.getPendingCount(), 0);
+    expect(publisher.sent, [
+      ['first'],
+      ['first'],
+    ]);
+  });
+
+  test('a publisher-started close that fails leaves no unhandled error',
+      () async {
+    final publisher = await start(() => context.close().catchError((_) {}),
+        held: 1, failAfterHeld: true);
+    context.publish().catchError((_) {});
+    publisher.deliveries[0].completeError(Exception('delivery failed'));
+    await Future<void>.delayed(const Duration(milliseconds: 10));
+
+    expect(context.isClosed(), isFalse);
+    expect(context.isClosing(), isFalse);
+    expect(context.getPendingCount(), 1);
+  });
+
+  // close() called synchronously inside the publisher does not wait for the
+  // publish that called it, but its future reflects the delivery of what it
+  // sends: a caller that awaits it sees that delivery fail, and a caller that
+  // ignores it gets no unhandled error (as Java's CompletableFuture).
+  for (final awaited in [false, true]) {
+    test(
+        'a close called inside the publisher whose delivery fails '
+        '${awaited ? 'fails the caller that awaits it' : 'can be ignored'}',
+        () async {
+      final unhandled = <Object>[];
+      Object? callerError;
+      var settled = false;
+      final publisher = ControlledPublisher();
+      publisher.onPublish = (call) {
+        if (call == 1) {
+          context.track('second', null);
+          final Future<void> closing = context.close();
+          if (awaited) {
+            closing.then((_) {
+              settled = true;
+            }, onError: (Object error) {
+              settled = true;
+              callerError = error;
+            });
+          }
+          return null;
+        }
+        return Future<void>.error(Exception('close delivery failed'));
+      };
+      context = await _create(publisher);
+      context.track('first', null);
+      // The publisher, and the close() it calls, run in this zone.
+      runZonedGuarded(() {
+        context.publish().catchError((_) {});
+      }, (error, stack) => unhandled.add(error));
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+
+      expect(unhandled, isEmpty);
+      if (awaited) {
+        expect(settled, isTrue);
+        expect(callerError, isA<Exception>());
+      }
+      expect(context.isClosed(), isFalse);
+      expect(context.getPendingCount(), 1);
+    });
+  }
+
+  test(
+      'a close called inside the publisher fails, without an unhandled error, '
+      'when its resend of an earlier nested batch fails', () async {
+    final unhandled = <Object>[];
+    Object? callerError;
+    // Calls that return null fail at once; the others are delivered.
+    final publisher = ControlledPublisher(failAfterHeld: true);
+    publisher.onPublish = (call) {
+      if (call == 1) {
+        // The nested publish of 'x' fails before the close is called, so the
+        // close resends 'x' after its own batch is delivered.
+        context.track('x', null);
+        context.publish().catchError((_) {});
+        context.track('second', null);
+        context.close().catchError((Object error) {
+          callerError = error;
+        });
+      }
+      return call == 1 || call == 3 ? Future<void>.value() : null;
+    };
+    context = await _create(publisher);
+    context.track('first', null);
+    runZonedGuarded(() {
+      context.publish().catchError((_) {});
+    }, (error, stack) => unhandled.add(error));
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+
+    expect(unhandled, isEmpty);
+    expect(callerError, isA<Exception>());
+    expect(publisher.sent.take(4), [
+      ['first'],
+      ['x'],
+      ['second'],
+      ['x'],
+    ]);
+  });
+
+  test(
+      'a close called inside the publisher succeeds when its batches are '
+      'delivered, whatever an earlier nested batch did', () async {
+    final unhandled = <Object>[];
+    var closed = false;
+    final publisher = ControlledPublisher();
+    publisher.onPublish = (call) {
+      if (call == 1) {
+        context.track('x', null);
+        context.publish().catchError((_) {});
+        context.track('second', null);
+        context.close().then((_) {
+          closed = true;
+        });
+      }
+      return call == 2
+          ? Future<void>.error(Exception('earlier nested failed'))
+          : null;
+    };
+    context = await _create(publisher);
+    context.track('first', null);
+    runZonedGuarded(() {
+      context.publish().catchError((_) {});
+    }, (error, stack) => unhandled.add(error));
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+
+    expect(unhandled, isEmpty);
+    expect(closed, isTrue);
+    expect(context.isClosed(), isTrue);
+    expect(publisher.sent, [
+      ['first'],
+      ['x'],
+      ['second'],
+      ['x'],
+    ]);
+  });
+
+  test('a publisher may await its own close during an app-side close',
+      () async {
+    final publisher = await start(() {}, held: 0);
+    publisher.onPublish = (_) => context.close();
+    await context.close().timeout(const Duration(seconds: 2));
+    expect(context.isClosed(), isTrue);
+    expect(publisher.sent, [
+      ['first'],
+    ]);
+  });
+}

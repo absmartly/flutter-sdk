@@ -1,6 +1,6 @@
 name: absmartly_sdk
 description: ABsmartly A/B Testing SDK for Flutter - Flutter wrapper with widgets and providers
-version: 2.2.0
+version: 3.0.0
 homepage: https://github.com/absmartly/flutter-sdk
 repository: https://github.com/absmartly/flutter-sdk/tree/main/packages/flutter_sdk
 
@@ -11,7 +11,7 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
-  absmartly_dart: ^2.2.0
+  absmartly_dart: ^3.0.0
   # A runtime dependency in 2.1; kept for 2.x so apps whose analysis options
   # rely on getting it through this package keep working.
   flutter_lints: '>=3.0.0 <6.0.0'
