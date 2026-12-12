@@ -630,10 +630,17 @@ class Context {
       // sent can still fail and put its events back, so a failed delivery is
       // retried rather than stranded. Events queued meanwhile (by an exposure
       // logger, or a read still in progress) are sent too.
-      Future<void> drain() => (_publisherRunning ? _flushBatch() : flush())
-          .then((_) => pendingCount_ > 0 || _inFlightFlushes.isNotEmpty
-              ? drain()
-              : null);
+      // A batch still out (the publish that called a nested close among
+      // them) is awaited directly, never polled through completed futures.
+      Future<void> drain() =>
+          (_publisherRunning ? _flushBatch() : flush()).then((_) {
+            if (pendingCount_ == 0 && _inFlightFlushes.isEmpty) {
+              return null;
+            }
+            return Future.wait(List.of(_inFlightFlushes)
+                    .map((batch) => batch.then((_) {}, onError: (_) {})))
+                .then((_) => drain());
+          });
 
       drain().then((_) {
         closing_ = false;
