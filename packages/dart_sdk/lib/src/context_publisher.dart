@@ -10,7 +10,8 @@ abstract class ContextPublisher {
   /// made after an `await` does, so awaiting it before completing the
   /// returned completer never finishes.
   ///
-  /// The future of a `context.close()` made here fails if a batch it sent
-  /// fails, and may be ignored without raising an unhandled error.
+  /// The future of a `context.close()` made here fails if a batch it sends,
+  /// or a resend of events put back meanwhile, fails, and may be ignored
+  /// without raising an unhandled error.
   Completer<void> publish(Context context, PublishEvent event);
 }

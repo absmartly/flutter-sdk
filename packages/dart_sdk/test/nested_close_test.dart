@@ -365,6 +365,43 @@ void main() {
     });
   }
 
+  test(
+      'a close called inside the publisher fails, without an unhandled error, '
+      'when its resend of an earlier nested batch fails', () async {
+    final unhandled = <Object>[];
+    Object? callerError;
+    // Calls that return null fail at once; the others are delivered.
+    final publisher = ControlledPublisher(failAfterHeld: true);
+    publisher.onPublish = (call) {
+      if (call == 1) {
+        // The nested publish of 'x' fails before the close is called, so the
+        // close resends 'x' after its own batch is delivered.
+        context.track('x', null);
+        context.publish().catchError((_) {});
+        context.track('second', null);
+        context.close().catchError((Object error) {
+          callerError = error;
+        });
+      }
+      return call == 1 || call == 3 ? Future<void>.value() : null;
+    };
+    context = await _create(publisher);
+    context.track('first', null);
+    runZonedGuarded(() {
+      context.publish().catchError((_) {});
+    }, (error, stack) => unhandled.add(error));
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+
+    expect(unhandled, isEmpty);
+    expect(callerError, isA<Exception>());
+    expect(publisher.sent.take(4), [
+      ['first'],
+      ['x'],
+      ['second'],
+      ['x'],
+    ]);
+  });
+
   test('a publisher may await its own close during an app-side close',
       () async {
     final publisher = await start(() {}, held: 0);

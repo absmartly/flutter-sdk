@@ -548,12 +548,12 @@ class Context {
   /// the events queued so close() can be retried.
   ///
   /// Called synchronously inside [ContextPublisher.publish], it does not wait
-  /// for the publish that called it: it completes when the batches it sent
-  /// have been delivered, and fails if one of them fails (the publish that
-  /// called it may still resend their events). The context closes only after
-  /// that publish, so success does not mean [isClosed]. That
-  /// future may be ignored without raising an unhandled error; a caller that
-  /// awaits it still sees the failure.
+  /// for the publish that called it: it completes when the batches it sends,
+  /// including resends of events put back meanwhile, have been delivered, and
+  /// fails if one of them fails (the publish that called it may still resend
+  /// their events). The context closes only after that publish, so success
+  /// does not mean [isClosed]. That future may be ignored without raising an
+  /// unhandled error; a caller that awaits it still sees the failure.
   Future<void> close() {
     if (closed_) {
       return Future.value();
@@ -616,8 +616,8 @@ class Context {
     }
     // Called from inside the publisher, close() does not wait for that
     // publish, which may itself wait for close() (JS context.ts _flush). It
-    // completes when the batches this call sent have been delivered, and fails
-    // if one of them fails. Its future may be ignored: a failure then leaves
+    // completes when the batches this call sends, including resends of events
+    // put back meanwhile, have been delivered, and fails if one of them fails. Its future may be ignored: a failure then leaves
     // the context open and raises no unhandled error (Java's
     // CompletableFuture contract).
     final Future<void> queued = _sendQueued();
