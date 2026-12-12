@@ -964,8 +964,6 @@ void main() {
     expect(context.peekTreatment('exp_sb'), draw('Lisboa', 0, 2));
   });
 
-  // A refresh that retires a switchback drops its slots, so a long-lived
-  // context that sees many switchback names keeps none of the retired ones.
   test('aRefreshDropsTheSlotsOfRetiredSwitchbacks', () async {
     final context = await h.create(dataOf([switchback(1, 'promo_0', 2, hour)]));
     for (int i = 0; i < 20; ++i) {
@@ -1114,8 +1112,6 @@ void main() {
     expect(cityAtExposure, 'Faro');
   });
 
-  // A clock that went back between the peek and the exposing read never
-  // stamps the exposure after that read (or after publishedAt).
   test('aRewoundClockNeverStampsAnExposureLaterThanItsRead', () async {
     final context = await h.create(
         dataOf([

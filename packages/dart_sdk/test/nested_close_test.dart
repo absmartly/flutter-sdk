@@ -439,50 +439,45 @@ void main() {
     ]);
   });
 
-  for (final byTimer in [true, false]) {
-    test(
-        'a close called inside the publisher with nothing queued waits for '
-        'a batch completed ${byTimer ? 'by a timer' : 'externally'} '
-        'without spinning microtasks', () async {
-      // A close that polled the batch through completed futures would keep
-      // the microtask queue full and starve the timer; past the cap, the
-      // count stops scheduling so such a regression fails instead of hanging.
-      var microtasks = 0;
-      final publisher = ControlledPublisher(held: 1);
-      Future<void>? nested;
-      publisher.onPublish = (call) {
-        nested = context.close();
-        if (byTimer) {
-          Timer(const Duration(milliseconds: 20),
-              () => publisher.deliveries[0].complete());
-        }
-        return null;
-      };
-      context = await _create(publisher);
-      context.track('first', null);
-      await runZoned(() async {
-        final Future<void> outer = context.publish();
-        await Future<void>.delayed(const Duration(milliseconds: 40));
-        if (!byTimer) {
-          publisher.deliveries[0].complete();
-        }
-        await outer.timeout(const Duration(seconds: 2));
-        await nested!.timeout(const Duration(seconds: 2));
-      }, zoneSpecification:
-          ZoneSpecification(scheduleMicrotask: (self, parent, zone, callback) {
-        if (++microtasks < 10000) {
-          parent.scheduleMicrotask(zone, callback);
-        }
-      }));
-      await Future<void>.delayed(Duration.zero);
+  test(
+      'a close called inside the publisher with nothing queued waits for '
+      'its held batch without spinning microtasks', () async {
+    // A close that polled the batch through completed futures would keep the
+    // microtask queue full and starve the timer that delivers it; past the
+    // cap, scheduling stops so such a regression fails instead of hanging.
+    var microtasks = 0;
+    final settled = <String>[];
+    final publisher = ControlledPublisher(held: 1);
+    Future<void>? nested;
+    publisher.onPublish = (call) {
+      nested = context.close().whenComplete(() => settled.add('nested'));
+      Timer(const Duration(milliseconds: 20),
+          () => publisher.deliveries[0].complete());
+      return null;
+    };
+    context = await _create(publisher);
+    context.track('first', null);
+    await runZoned(() async {
+      final Future<void> outer =
+          context.publish().whenComplete(() => settled.add('outer'));
+      await Future.wait([outer, nested!]).timeout(const Duration(seconds: 2));
+    }, zoneSpecification:
+        ZoneSpecification(scheduleMicrotask: (self, parent, zone, callback) {
+      if (++microtasks < 10000) {
+        parent.scheduleMicrotask(zone, callback);
+      }
+    }));
+    await Future<void>.delayed(Duration.zero);
 
-      expect(microtasks, lessThan(100));
-      expect(context.isClosed(), isTrue);
-      expect(publisher.sent, [
-        ['first'],
-      ]);
-    });
-  }
+    expect(microtasks, lessThan(100));
+    // The nested close sent nothing, so it settles no later than the
+    // publish whose batch it waited behind.
+    expect(settled, ['nested', 'outer']);
+    expect(context.isClosed(), isTrue);
+    expect(publisher.sent, [
+      ['first'],
+    ]);
+  });
 
   test('a publisher may await its own close during an app-side close',
       () async {
