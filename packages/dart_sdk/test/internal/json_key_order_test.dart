@@ -69,38 +69,52 @@ void main() {
     ]);
   });
 
-  test('the scanner records paths and keys in document order', () {
+  // Only experiments[i].switchbackClusters is recorded, the one map the SDK
+  // reads; cluster-shaped maps anywhere else are skipped.
+  test('the scanner records only the root experiments\' cluster maps', () {
     expect(
-        switchbackClusterKeyOrders(
-                '{"a":"switchbackClusters","switchbackClusters":{"x":{"y":[1,"}"]},'
-                r'"2":"p"},"b":[{"switchbackClusters":{}}]}')!
+        switchbackClusterKeyOrders('{"a":"switchbackClusters",'
+                '"switchbackClusters":{"x":{"y":[1,"}"]},"2":"p"},'
+                '"b":[{"switchbackClusters":{}}],"experiments":['
+                '{"switchbackClusters":{"z":"q","10":{"switchbackClusters":'
+                '{"2":"p"}}}},{"x":1},{"switchbackClusters":{}}]}')!
             .map((o) => '${o.path} ${o.keys}'),
-        ['[switchbackClusters] [x, 2]', '[b, 0, switchbackClusters] []']);
+        [
+          '[experiments, 0, switchbackClusters] [z, 10]',
+          '[experiments, 2, switchbackClusters] []'
+        ]);
     expect(switchbackClusterKeyOrders('{"e":[]}'), isEmpty);
+    expect(
+        switchbackClusterKeyOrders('[{"experiments":[{"switchbackClusters":'
+            '{"a":1}}]}]'),
+        isEmpty);
     expect(switchbackClusterKeyOrders('{"switchbackClusters":{"a"'), isNull);
   });
 
-  // A cluster map nested in an ignored root "switchbackClusters" value is
-  // recorded under its own path, never under the experiment's.
-  test('a cluster map nested in a cluster map keeps its own path', () {
-    final nested = '{"metadata":{"experiments":'
+  // A metadata or nested cluster-shaped map, before or after experiments,
+  // never reorders an experiment's map nor is applied to another experiment.
+  test('a cluster map outside the experiments array is never applied', () {
+    final metadata = '{"metadata":{"experiments":'
         '[{"switchbackClusters":{"2":"x","store_id":"x"}}]}}';
+    final nested = experiment(2,
+        '{"store_id":"city","2":{"switchbackClusters":{"2":"y","store_id":"y"}}}');
     for (final payload in [
-      '{"experiments":[${experiment(1, '{"store_id":"city","2":"city"}')}],'
-          '"switchbackClusters":$nested}',
-      '{"switchbackClusters":$nested,'
-          '"experiments":[${experiment(1, '{"store_id":"city","2":"city"}')}]}',
+      '{"experiments":[${experiment(1, '{"store_id":"city","2":"city"}')},'
+          '$nested],"switchbackClusters":$metadata}',
+      '{"switchbackClusters":$metadata,'
+          '"experiments":[${experiment(1, '{"store_id":"city","2":"city"}')},'
+          '$nested]}',
+      '{"x":{"experiments":[${experiment(9, '{"2":"z","store_id":"z"}')}]},'
+          '"experiments":[${experiment(1, '{"store_id":"city","2":"city"}')},'
+          '$nested]}',
     ]) {
-      expect(decodedOrders(payload), [
-        ['store_id', '2']
-      ]);
       expect(
-          switchbackClusterKeyOrders(payload)!.map((o) => '${o.path}'),
-          containsAll([
-            '[experiments, 0, switchbackClusters]',
-            '[switchbackClusters, metadata, experiments, 0, '
-                'switchbackClusters]',
-          ]));
+          decodedOrders(payload),
+          [
+            ['store_id', '2'],
+            ['store_id', '2'],
+          ],
+          reason: payload);
     }
   });
 
@@ -175,8 +189,8 @@ void main() {
     expect(decodedOrders(payload).single, ['store_id', '2']);
   });
 
-  // The scan is linear in nesting depth, so a very deep unrelated value
-  // neither exhausts memory nor drops the order.
+  // A deep unrelated value costs the scan linear time and memory: the
+  // previous per-frame path copies ran node out of heap here.
   test('a very deeply nested payload keeps the order', () {
     final deep = '${'[' * 100000}${']' * 100000}';
     final payload = '{"experiments":['
