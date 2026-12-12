@@ -25,6 +25,7 @@ import 'package:absmartly_sdk/jsonexpr/operators/less_then_or_eqal_operator.dart
 import 'package:absmartly_sdk/internal/hashing/hashing.dart';
 import 'package:absmartly_sdk/internal/variant_assigner.dart';
 import 'package:absmartly_sdk/json/experiment_application.dart';
+import 'package:absmartly_sdk/json/context_data.dart';
 import 'package:http/http.dart' as http;
 
 class CustomEventLogger implements ContextEventLogger {
@@ -213,8 +214,6 @@ class MyContext implements Context {
       throw UnimplementedError();
   @override
   int getTreatment(final String experimentName) => throw UnimplementedError();
-  @override
-  void queueExposure(final Assignment assignment) => throw UnimplementedError();
   @override
   int peekTreatment(final String experimentName) => throw UnimplementedError();
   @override
@@ -449,6 +448,12 @@ extension Shout on String {
   String shout() => toUpperCase();
 }
 
+// An app extension named like a 3.0 SDK member: reading it implicitly is
+// ambiguous if a 2.1 import path exports ContextDataHoldouts.
+extension AppHoldouts on ContextData {
+  List<int> get holdouts => [42];
+}
+
 class ImplContextConfig implements ContextConfig {
   @override
   Map<String, String> units_ = {};
@@ -668,6 +673,7 @@ Future<Map<String, Object?>> run() async {
     'subUnits': sub.seenUnits,
     'configField': configField,
     'shouted': shouted,
+    'appHoldouts': ContextData().holdouts,
     'allShouted': allShouted,
     't': t,
     'p': p,

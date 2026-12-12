@@ -1,5 +1,7 @@
 import 'package:collection/collection.dart';
 
+import '../internal/whole_number.dart';
+
 import 'experiment_variant.dart';
 import 'experiment_application.dart';
 import '../internal/context_counters.dart';
@@ -49,6 +51,10 @@ class Experiment {
   late String? audience;
   String? _assignmentRules;
   List<CustomFieldValue>? _customFieldValues;
+  // Library-private, so classes implementing Experiment in other libraries
+  // are not required to declare them; read through [ExperimentHoldouts].
+  List<int>? _holdoutIdList;
+  String? _holdoutTypeValue;
 
   Experiment({
     required this.id,
@@ -68,8 +74,12 @@ class Experiment {
     required this.audience,
     String? assignmentRules,
     List<CustomFieldValue>? customFieldValues,
+    List<int>? holdoutIds,
+    String? holdoutType,
   })  : _assignmentRules = assignmentRules,
-        _customFieldValues = customFieldValues;
+        _customFieldValues = customFieldValues,
+        _holdoutIdList = holdoutIds,
+        _holdoutTypeValue = holdoutType;
 
   @override
   bool operator ==(Object other) {
@@ -90,7 +100,9 @@ class Experiment {
             const ListEquality().equals(variants, other.variants) &&
             audienceStrict == other.audienceStrict &&
             audience == other.audience &&
-            _assignmentRules == other.assignmentRules;
+            _assignmentRules == other.assignmentRules &&
+            const ListEquality().equals(_holdoutIdList, other.holdoutIds) &&
+            _holdoutTypeValue == other.holdoutType;
   }
 
   @override
@@ -145,6 +157,25 @@ class Experiment {
     audience = data["audience"];
     _assignmentRules = _parseAssignmentRules(data["assignmentRules"]);
     _customFieldValues = _parseCustomFieldValues(data["customFieldValues"]);
+    final rawHoldoutIds = data['holdoutIds'];
+    if (rawHoldoutIds is List) {
+      _holdoutIdList = _parseHoldoutIds(rawHoldoutIds);
+    }
+    final rawHoldoutType = data['holdoutType'];
+    if (rawHoldoutType is String) {
+      _holdoutTypeValue = rawHoldoutType;
+    }
+  }
+
+  static List<int> _parseHoldoutIds(List value) {
+    final List<int> ids = [];
+    for (final element in value) {
+      final int? id = wholeNumber(element);
+      if (id != null) {
+        ids.add(id);
+      }
+    }
+    return ids;
   }
 
   // 2.1 ignored customFieldValues, so a malformed field or entry must not fail
@@ -222,6 +253,8 @@ class Experiment {
       if (_assignmentRules != null) "assignmentRules": _assignmentRules,
       if (_customFieldValues != null)
         "customFieldValues": _customFieldValues!.map((e) => e.toMap()).toList(),
+      if (_holdoutIdList != null) 'holdoutIds': _holdoutIdList,
+      if (_holdoutTypeValue != null) 'holdoutType': _holdoutTypeValue,
     };
   }
 }
@@ -279,6 +312,38 @@ extension ExperimentFields on Experiment {
       _customFieldValues = value;
     } else {
       _implCustomFieldValues[this] = value;
+    }
+  }
+}
+
+final Expando<List<int>> _implHoldoutIds = Expando<List<int>>();
+final Expando<String> _implHoldoutTypes = Expando<String>();
+
+extension ExperimentHoldouts on Experiment {
+  /// The ids of the holdouts (in the payload's `holdouts`) that cover this
+  /// experiment. Null or empty when it is not covered.
+  List<int>? get holdoutIds =>
+      _ownsExperimentFields(this) ? _holdoutIdList : _implHoldoutIds[this];
+
+  set holdoutIds(List<int>? holdoutIds) {
+    if (_ownsExperimentFields(this)) {
+      _holdoutIdList = holdoutIds;
+    } else {
+      _implHoldoutIds[this] = holdoutIds;
+    }
+  }
+
+  /// Set only on holdout entries sent in the legacy experiment shape
+  /// (`"full"`, `"all_full_on"`). Informational: the SDK derives a holdout's
+  /// arm count from its split.
+  String? get holdoutType =>
+      _ownsExperimentFields(this) ? _holdoutTypeValue : _implHoldoutTypes[this];
+
+  set holdoutType(String? holdoutType) {
+    if (_ownsExperimentFields(this)) {
+      _holdoutTypeValue = holdoutType;
+    } else {
+      _implHoldoutTypes[this] = holdoutType;
     }
   }
 }

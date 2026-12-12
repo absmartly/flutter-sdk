@@ -47,3 +47,9 @@ extension ExperimentFields on Experiment {
 extension ExposureRuleOverride on Exposure {
   bool get appHelper => true;
 }
+
+// An app extension whose member has the name of a newer SDK extension
+// member: reading it implicitly is ambiguous if a 2.1 path exports that one.
+extension AppContextDataHoldouts on ContextData {
+  List<int> get holdouts => [42];
+}

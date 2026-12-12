@@ -71,7 +71,8 @@ abstract class Murmur3_32 {
   static const bool _isJs = identical(0, 0.0);
 
   static int rotl32(int n, int d) {
-    return (n << d) | (n >> (32 - d));
+    n &= 0xffffffff;
+    return ((n << d) | (n >>> (32 - d))) & 0xffffffff;
   }
 
   static int scramble32(int block) {

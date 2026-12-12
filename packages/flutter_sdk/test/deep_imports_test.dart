@@ -97,6 +97,7 @@ List<Object> _appNames(
       ContextConfigUnitValues(contextConfig).appHelper,
       ExperimentFields(experiment).appHelper,
       ExposureRuleOverride(exposure).appHelper,
+      ContextData().holdouts,
     ];
 
 void main() {
@@ -104,5 +105,6 @@ void main() {
     expect(RuleAction(), isA<RuleAction>());
     expect(CustomFieldValue(), isA<CustomFieldValue>());
     expect(GreaterThenOperator, isNotNull);
+    expect(ContextData().holdouts, [42]);
   });
 }

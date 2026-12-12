@@ -7,7 +7,8 @@ export 'deep_import_app_types.dart'
         ClientMetadata,
         ABSmartlyConfigContextPublisher,
         ExperimentFields,
-        ExposureRuleOverride;
+        ExposureRuleOverride,
+        AppContextDataHoldouts;
 
 class Treatment {}
 
