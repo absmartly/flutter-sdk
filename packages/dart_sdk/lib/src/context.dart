@@ -370,11 +370,13 @@ class Context {
   // make it resolve another serving unit or key at that reading, but the read
   // instant, in the same period, still resolves the served one, the exposure
   // carries the read instant. java-sdk stamps the later reading in that case.
+  // A read instant after the exposing call (a clock that went back) is never
+  // used, so an exposure is not stamped later than the call that exposed it.
   int _switchbackExposedAt(final Assignment assignment) {
     final int resolvedAt = assignment._resolvedAt;
     final SwitchbackServing? served = assignment._switchbackServing;
     final ExperimentVariables? entry = index_[assignment.name];
-    if (served == null || served.readAt == resolvedAt || entry == null) {
+    if (served == null || served.readAt >= resolvedAt || entry == null) {
       return resolvedAt;
     }
     if (_resolveSwitchbackServing(entry, resolvedAt).servesSameAs(served)) {
@@ -865,9 +867,8 @@ class Context {
     if (!assignment._switchback) {
       return true;
     }
-    final Experiment experiment = entry.data;
     return _sameSwitchbackGrid(
-        experiment,
+        entry,
         assignment._switchbackClusters,
         assignment._switchbackClusterValues,
         assignment._switchbackStartAt,
@@ -877,16 +878,17 @@ class Context {
 
   // The inputs to the period grid and the cluster key.
   static bool _sameSwitchbackGrid(
-      final Experiment experiment,
+      final ExperimentVariables entry,
       final Map<String, String?>? clusters,
       final List<String>? clusterValues,
       final int? startAt,
       final int? periodMs,
       final String? designType) {
+    final Experiment experiment = entry.data;
     return Experiment.switchbackClustersEqual(
-            experiment.switchbackClusters, clusters) &&
+            entry._switchbackClusters, clusters) &&
         const ListEquality()
-            .equals(experiment.switchbackClusterValues, clusterValues) &&
+            .equals(entry._switchbackClusterValues, clusterValues) &&
         experiment.switchbackStartAt == startAt &&
         experiment.switchbackPeriodMs == periodMs &&
         experiment.switchbackDesignType == designType;
@@ -897,8 +899,8 @@ class Context {
     assignment._switchback = entry._switchback;
     if (entry._switchback) {
       final Experiment experiment = entry.data;
-      assignment._switchbackClusters = experiment.switchbackClusters;
-      assignment._switchbackClusterValues = experiment.switchbackClusterValues;
+      assignment._switchbackClusters = entry._switchbackClusters;
+      assignment._switchbackClusterValues = entry._switchbackClusterValues;
       assignment._switchbackStartAt = experiment.switchbackStartAt;
       assignment._switchbackPeriodMs = experiment.switchbackPeriodMs;
       assignment._switchbackDesignType = experiment.switchbackDesignType;
@@ -960,7 +962,7 @@ class Context {
       return SwitchbackServing.legacy(entry.data.unitType, units);
     }
     return SwitchbackServing.resolve(
-        sources, entry.data.switchbackClusterValues, units,
+        sources, entry._switchbackClusterValues, units,
         (SwitchbackAttributePath path) {
       final Attribute? attribute = _latestAttribute(path.rootKey, now);
       return attribute != null ? path.resolveAttribute(attribute.value) : null;
@@ -1025,9 +1027,9 @@ class Context {
     return a.id == b.id &&
         a.iteration == b.iteration &&
         _sameSwitchbackGrid(
-            a,
-            b.switchbackClusters,
-            b.switchbackClusterValues,
+            previous,
+            installed._switchbackClusters,
+            installed._switchbackClusterValues,
             b.switchbackStartAt,
             b.switchbackPeriodMs,
             b.switchbackDesignType) &&
@@ -1844,8 +1846,14 @@ class Context {
       experimentVariables.data = experiment;
       if (experiment.randomizationType == _randomizationSwitchback) {
         experimentVariables._switchback = true;
+        final Map<String, String?>? clusters = experiment.switchbackClusters;
+        final List<String>? clusterValues = experiment.switchbackClusterValues;
+        experimentVariables._switchbackClusters =
+            clusters == null ? null : Map.unmodifiable(clusters);
+        experimentVariables._switchbackClusterValues =
+            clusterValues == null ? null : List.unmodifiable(clusterValues);
         experimentVariables._switchbackSources =
-            SwitchbackServing.sources(experiment.switchbackClusters);
+            SwitchbackServing.sources(experimentVariables._switchbackClusters);
         experimentVariables._switchbackServable =
             _switchbackScheduleServable(experiment);
       } else if (holdoutsById.isNotEmpty) {
@@ -1919,6 +1927,16 @@ class Context {
     data_ = data;
     _hasSwitchbacks = index.values.any((entry) => entry._switchback);
     _dataGeneration++;
+
+    // A switchback no longer in the data is not looked up again, so its slots
+    // are dropped now rather than lazily on its next resolution.
+    if (_switchbackEpochs.isNotEmpty) {
+      for (final String experimentName in _switchbackEpochs.keys
+          .where((name) => !index.containsKey(name))
+          .toList()) {
+        _dropSwitchbackEpoch(experimentName);
+      }
+    }
 
     assignmentCache_.removeWhere((experimentName, assignment) {
       // Switchback slots are revalidated on their next resolution, which
@@ -2177,6 +2195,11 @@ class ExperimentVariables {
   // parsed path. Null when the map is missing, empty or unreadable: the
   // legacy path.
   List<SwitchbackSource>? _switchbackSources;
+  // Copies of the cluster map and value allow-list taken when installed, so
+  // a caller editing the Experiment's own collections afterwards neither
+  // changes what is served nor hides that change from the next install.
+  Map<String, String?>? _switchbackClusters;
+  List<String>? _switchbackClusterValues;
   bool _switchbackServable = false;
   // Carried over from the previous install while the switchback identity is
   // unchanged, otherwise a fresh value.

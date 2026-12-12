@@ -946,6 +946,39 @@ void main() {
     expect(context.getPendingCount(), 50);
   });
 
+  // The grid is copied when installed: an app that edits its Experiment's
+  // cluster map in place and installs the same object again gets the new
+  // mapping at once, as it would with a new object.
+  test('aClusterMapEditedInPlaceIsServedWhenReinstalled', () async {
+    final experiment = sb(2, hour)..switchbackClusters = {unitType: 'city'};
+    final context =
+        await h.create(dataOf([experiment]), clusterAttribute: false);
+    context.setAttribute('city', 'Faro');
+    context.setAttribute('region', 'Lisboa');
+    h.clock.now = anchor + 10;
+    expect(context.peekTreatment('exp_sb'), draw('Faro', 0, 2));
+
+    experiment.switchbackClusters![unitType] = 'region';
+    h.dataProvider.next = dataOf([experiment]);
+    await context.refresh();
+    expect(context.peekTreatment('exp_sb'), draw('Lisboa', 0, 2));
+  });
+
+  // A refresh that retires a switchback drops its slots, so a long-lived
+  // context that sees many switchback names keeps none of the retired ones.
+  test('aRefreshDropsTheSlotsOfRetiredSwitchbacks', () async {
+    final context = await h.create(dataOf([switchback(1, 'promo_0', 2, hour)]));
+    for (int i = 0; i < 20; ++i) {
+      h.clock.now = anchor + 2 * i * hour;
+      context.getTreatment('promo_$i');
+      h.clock.now += hour;
+      context.getTreatment('promo_$i');
+      h.dataProvider.next = dataOf([switchback(1, 'promo_${i + 1}', 2, hour)]);
+      await context.refresh();
+    }
+    expect(context.assignmentCache_, isEmpty);
+  });
+
   test('unitTypeIsNotUsedForSwitchbackAssignment', () async {
     final context = await h.create(dataOf([sb(2, hour)..unitType = 'user_id']),
         units: {unitType: uid, 'user_id': 'u1'});
@@ -1079,6 +1112,25 @@ void main() {
         .last
         .value;
     expect(cityAtExposure, 'Faro');
+  });
+
+  // A clock that went back between the peek and the exposing read never
+  // stamps the exposure after that read (or after publishedAt).
+  test('aRewoundClockNeverStampsAnExposureLaterThanItsRead', () async {
+    final context = await h.create(
+        dataOf([
+          sb(2, hour)
+            ..switchbackClusters = {unitType: 'city'}
+            ..switchbackClusterValues = ['Faro']
+        ]),
+        clusterAttribute: false);
+    h.clock.now = anchor + 20;
+    context.setAttribute('city', 'Faro');
+    final int variant = context.peekTreatment('exp_sb');
+    h.clock.now = anchor + 10;
+    expect(context.getTreatment('exp_sb'), variant);
+    final published = await h.publishExposures(context);
+    expect(published.single.exposedAt, lessThanOrEqualTo(anchor + 10));
   });
 
   // The same key read from another unit is another serving unit, so the
