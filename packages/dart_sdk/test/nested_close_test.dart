@@ -330,29 +330,29 @@ void main() {
       final unhandled = <Object>[];
       Object? callerError;
       var settled = false;
-      late ControlledPublisher publisher;
-      runZonedGuarded(() {
-        publisher = ControlledPublisher();
-        publisher.onPublish = (call) {
-          if (call == 1) {
-            context.track('second', null);
-            final Future<void> closing = context.close();
-            if (awaited) {
-              closing.then((_) {
-                settled = true;
-              }, onError: (Object error) {
-                settled = true;
-                callerError = error;
-              });
-            }
-            return null;
+      final publisher = ControlledPublisher();
+      publisher.onPublish = (call) {
+        if (call == 1) {
+          context.track('second', null);
+          final Future<void> closing = context.close();
+          if (awaited) {
+            closing.then((_) {
+              settled = true;
+            }, onError: (Object error) {
+              settled = true;
+              callerError = error;
+            });
           }
-          return Future<void>.error(Exception('close delivery failed'));
-        };
-      }, (error, stack) => unhandled.add(error));
+          return null;
+        }
+        return Future<void>.error(Exception('close delivery failed'));
+      };
       context = await _create(publisher);
       context.track('first', null);
-      context.publish().catchError((_) {});
+      // The publisher, and the close() it calls, run in this zone.
+      runZonedGuarded(() {
+        context.publish().catchError((_) {});
+      }, (error, stack) => unhandled.add(error));
       await Future<void>.delayed(const Duration(milliseconds: 20));
 
       expect(unhandled, isEmpty);

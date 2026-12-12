@@ -549,9 +549,10 @@ class Context {
   ///
   /// Called synchronously inside [ContextPublisher.publish], it does not wait
   /// for the publish that called it: it completes when the batches it sent
-  /// have been delivered, and fails if one of them fails. That future may be
-  /// ignored without raising an unhandled error; a caller that awaits it
-  /// still sees the failure.
+  /// have been delivered, and fails if one of them fails. The context closes
+  /// only after that publish, so success does not mean [isClosed]. That
+  /// future may be ignored without raising an unhandled error; a caller that
+  /// awaits it still sees the failure.
   Future<void> close() {
     if (closed_) {
       return Future.value();
