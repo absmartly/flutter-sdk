@@ -542,10 +542,25 @@ class Context {
     return Future.value();
   }
 
+  /// Publishes what is queued and closes the context. The future completes
+  /// once nothing is queued and no batch already handed to the publisher can
+  /// still fail; it fails if a delivery fails, leaving the context open with
+  /// the events queued so close() can be retried.
+  ///
+  /// Called synchronously inside [ContextPublisher.publish], it does not wait
+  /// for the publish that called it: it completes when the batches it sent
+  /// have been delivered, and fails if one of them fails. That future may be
+  /// ignored without raising an unhandled error; a caller that awaits it
+  /// still sees the failure.
   Future<void> close() {
     if (closed_) {
       return Future.value();
     }
+
+    // Inside the publisher: the batches already out, including the publish
+    // that called this close().
+    final Set<Future<void>> alreadySent =
+        _publisherRunning ? Set.of(_inFlightFlushes) : const {};
 
     Completer<void>? closing = closingFuture_;
     if (closing == null) {
@@ -594,10 +609,23 @@ class Context {
       });
     }
 
+    if (!_publisherRunning) {
+      return closing.future;
+    }
     // Called from inside the publisher, close() does not wait for that
-    // publish, which may itself wait for close() (JS context.ts _flush): it
-    // completes once what was queued when it was called has been sent.
-    return _publisherRunning ? _sendQueued() : closing.future;
+    // publish, which may itself wait for close() (JS context.ts _flush). It
+    // completes when the batches this call sent have been delivered, and fails
+    // if one of them fails. Its future may be ignored: a failure then leaves
+    // the context open with the events queued and raises no unhandled error
+    // (Java's CompletableFuture contract).
+    final Future<void> queued = _sendQueued();
+    final Future<void> sent = Future.wait([
+      for (final Future<void> batch in _inFlightFlushes)
+        if (!alreadySent.contains(batch)) batch,
+      queued,
+    ]).then((_) {});
+    sent.then((_) {}, onError: (_) {});
+    return sent;
   }
 
   Future<void> _sendQueued() =>

@@ -21,11 +21,55 @@ class _NoHttpClient implements HTTPClient {
   dynamic noSuchMethod(Invocation invocation) => throw UnimplementedError();
 }
 
+late _CloseLog log;
+
+Future<Context> _create(ControlledPublisher publisher) async {
+  log = _CloseLog();
+  final sdk = ABSmartly(ABSmartlyConfig.create()
+      .setClient(Client.create(
+          ClientConfig.create()
+              .setEndpoint('http://localhost')
+              .setAPIKey('key')
+              .setApplication('app')
+              .setEnvironment('env'),
+          httpClient: _NoHttpClient()))
+      .setContextPublisher(publisher)
+      .setContextEventLogger(log));
+  final Context created = sdk.createContextWith(
+      ContextConfig.create()
+        ..setUnit('session_id', 'u')
+        ..setPublishDelay(-1)
+        ..setRefreshInterval(0),
+      ContextData.fromMap({
+        'experiments': [
+          {
+            'id': 1,
+            'name': 'exp',
+            'unitType': 'session_id',
+            'iteration': 1,
+            'seedHi': 0,
+            'seedLo': 0,
+            'split': [0.5, 0.5],
+            'trafficSeedHi': 0,
+            'trafficSeedLo': 0,
+            'trafficSplit': [0.0, 1.0],
+            'fullOnVariant': 0,
+            'applications': [],
+            'variants': [
+              {'name': 'A', 'config': null},
+              {'name': 'B', 'config': null},
+            ],
+          }
+        ]
+      }));
+  await created.waitUntilReady();
+  return created;
+}
+
 // Uses only the public API, so it runs unchanged against 2.2.0, on the VM and
 // under dart2js.
 void main() {
   late Context context;
-  late _CloseLog log;
 
   Future<ControlledPublisher> start(void Function() onFirst,
       {int held = 2, bool failAfterHeld = false}) async {
@@ -37,45 +81,7 @@ void main() {
       }
       return null;
     };
-    log = _CloseLog();
-    final sdk = ABSmartly(ABSmartlyConfig.create()
-        .setClient(Client.create(
-            ClientConfig.create()
-                .setEndpoint('http://localhost')
-                .setAPIKey('key')
-                .setApplication('app')
-                .setEnvironment('env'),
-            httpClient: _NoHttpClient()))
-        .setContextPublisher(publisher)
-        .setContextEventLogger(log));
-    context = sdk.createContextWith(
-        ContextConfig.create()
-          ..setUnit('session_id', 'u')
-          ..setPublishDelay(-1)
-          ..setRefreshInterval(0),
-        ContextData.fromMap({
-          'experiments': [
-            {
-              'id': 1,
-              'name': 'exp',
-              'unitType': 'session_id',
-              'iteration': 1,
-              'seedHi': 0,
-              'seedLo': 0,
-              'split': [0.5, 0.5],
-              'trafficSeedHi': 0,
-              'trafficSeedLo': 0,
-              'trafficSplit': [0.0, 1.0],
-              'fullOnVariant': 0,
-              'applications': [],
-              'variants': [
-                {'name': 'A', 'config': null},
-                {'name': 'B', 'config': null},
-              ],
-            }
-          ]
-        }));
-    await context.waitUntilReady();
+    context = await _create(publisher);
     context.track('first', null);
     return publisher;
   }
@@ -311,6 +317,53 @@ void main() {
     expect(context.isClosing(), isFalse);
     expect(context.getPendingCount(), 1);
   });
+
+  // close() called synchronously inside the publisher does not wait for the
+  // publish that called it, but its future reflects the delivery of what it
+  // sends: a caller that awaits it sees that delivery fail, and a caller that
+  // ignores it gets no unhandled error (as Java's CompletableFuture).
+  for (final awaited in [false, true]) {
+    test(
+        'a close called inside the publisher whose delivery fails '
+        '${awaited ? 'fails the caller that awaits it' : 'can be ignored'}',
+        () async {
+      final unhandled = <Object>[];
+      Object? callerError;
+      var settled = false;
+      late ControlledPublisher publisher;
+      runZonedGuarded(() {
+        publisher = ControlledPublisher();
+        publisher.onPublish = (call) {
+          if (call == 1) {
+            context.track('second', null);
+            final Future<void> closing = context.close();
+            if (awaited) {
+              closing.then((_) {
+                settled = true;
+              }, onError: (Object error) {
+                settled = true;
+                callerError = error;
+              });
+            }
+            return null;
+          }
+          return Future<void>.error(Exception('close delivery failed'));
+        };
+      }, (error, stack) => unhandled.add(error));
+      context = await _create(publisher);
+      context.track('first', null);
+      context.publish().catchError((_) {});
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+
+      expect(unhandled, isEmpty);
+      if (awaited) {
+        expect(settled, isTrue);
+        expect(callerError, isA<Exception>());
+      }
+      expect(context.isClosed(), isFalse);
+      expect(context.getPendingCount(), 1);
+    });
+  }
 
   test('a publisher may await its own close during an app-side close',
       () async {
