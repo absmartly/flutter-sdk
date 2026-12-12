@@ -133,4 +133,20 @@ void main() {
     expect(Murmur3_32.digest(step, 0), 0xffffffff);
     expect(SwitchbackAssigner.fisherYatesPermutation(2, 0x67ab735b), [0, 1]);
   });
+
+  // A lone surrogate hashes as '?', as the platform's String.getBytes(UTF_8)
+  // and the JavaScript SDK encode it; a valid pair hashes as itself.
+  test('aLoneSurrogateHashesAsAQuestionMark', () {
+    final BigInt cycle = BigInt.from(7);
+    final BigInt s = BigInt.from(-42);
+    for (final unit in ['lone\ud800', '\udc00x', 'a\ud800\ud800']) {
+      expect(
+          SwitchbackAssigner.baseHash(unit, cycle, s),
+          SwitchbackAssigner.baseHash(
+              unit.replaceAll(RegExp('[\ud800-\udfff]'), '?'), cycle, s),
+          reason: unit);
+    }
+    expect(SwitchbackAssigner.baseHash('ok\u{1F600}', cycle, s),
+        isNot(SwitchbackAssigner.baseHash('ok??', cycle, s)));
+  });
 }

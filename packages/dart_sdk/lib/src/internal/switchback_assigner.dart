@@ -31,10 +31,13 @@ abstract class SwitchbackAssigner {
         armCount, baseHash(clusterUnit, cycleIndex, seed))[cycleSlot];
   }
 
+  // A lone surrogate in the key encodes as '?', as the platform's
+  // String.getBytes(UTF_8) and the JavaScript SDK do (utf8.encode would give
+  // U+FFFD).
   static int baseHash(
       final String clusterUnit, final BigInt cycleIndex, final BigInt seed) {
-    final Uint8List keyBytes =
-        Uint8List.fromList(utf8.encode('$clusterUnit$_separator$cycleIndex'));
+    final Uint8List keyBytes = Uint8List.fromList(
+        utf8.encode(_wellFormed('$clusterUnit$_separator$cycleIndex')));
     final int keyHash = Murmur3_32.digest(keyBytes, 0);
 
     final Uint8List buffer = Uint8List(12);
@@ -42,6 +45,30 @@ abstract class SwitchbackAssigner {
     Buffers.putUInt32(buffer, 4, ((seed >> 32) & _word).toInt());
     Buffers.putUInt32(buffer, 8, keyHash);
     return Murmur3_32.digest(buffer, 0);
+  }
+
+  static String _wellFormed(final String value) {
+    StringBuffer? out;
+    for (int i = 0; i < value.length; ++i) {
+      final int c = value.codeUnitAt(i);
+      if (c < 0xd800 || c > 0xdfff) {
+        out?.writeCharCode(c);
+        continue;
+      }
+      if (c <= 0xdbff && i + 1 < value.length) {
+        final int next = value.codeUnitAt(i + 1);
+        if (next >= 0xdc00 && next <= 0xdfff) {
+          out
+            ?..writeCharCode(c)
+            ..writeCharCode(next);
+          ++i;
+          continue;
+        }
+      }
+      out ??= StringBuffer(value.substring(0, i));
+      out.write('?');
+    }
+    return out?.toString() ?? value;
   }
 
   static List<int> fisherYatesPermutation(
