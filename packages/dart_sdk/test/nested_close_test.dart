@@ -402,6 +402,43 @@ void main() {
     ]);
   });
 
+  test(
+      'a close called inside the publisher succeeds when its batches are '
+      'delivered, whatever an earlier nested batch did', () async {
+    final unhandled = <Object>[];
+    var closed = false;
+    final publisher = ControlledPublisher();
+    publisher.onPublish = (call) {
+      if (call == 1) {
+        context.track('x', null);
+        context.publish().catchError((_) {});
+        context.track('second', null);
+        context.close().then((_) {
+          closed = true;
+        });
+      }
+      return call == 2
+          ? Future<void>.error(Exception('earlier nested failed'))
+          : null;
+    };
+    context = await _create(publisher);
+    context.track('first', null);
+    runZonedGuarded(() {
+      context.publish().catchError((_) {});
+    }, (error, stack) => unhandled.add(error));
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+
+    expect(unhandled, isEmpty);
+    expect(closed, isTrue);
+    expect(context.isClosed(), isTrue);
+    expect(publisher.sent, [
+      ['first'],
+      ['x'],
+      ['second'],
+      ['x'],
+    ]);
+  });
+
   test('a publisher may await its own close during an app-side close',
       () async {
     final publisher = await start(() {}, held: 0);

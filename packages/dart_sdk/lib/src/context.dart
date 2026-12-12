@@ -617,9 +617,10 @@ class Context {
     // Called from inside the publisher, close() does not wait for that
     // publish, which may itself wait for close() (JS context.ts _flush). It
     // completes when the batches this call sends, including resends of events
-    // put back meanwhile, have been delivered, and fails if one of them fails. Its future may be ignored: a failure then leaves
-    // the context open and raises no unhandled error (Java's
-    // CompletableFuture contract).
+    // put back meanwhile, have been delivered, and fails if one of them fails.
+    // Its future may be ignored: a failure then raises no unhandled error
+    // (Java's CompletableFuture contract), and the publish that called it may
+    // still resend the events.
     final Future<void> queued = _sendQueued();
     final Future<void> sent = Future.wait([
       for (final Future<void> batch in _inFlightFlushes)
