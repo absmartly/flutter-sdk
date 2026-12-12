@@ -174,4 +174,14 @@ void main() {
         '],"x":$deep}';
     expect(decodedOrders(payload).single, ['store_id', '2']);
   });
+
+  // The scan is linear in nesting depth, so a very deep unrelated value
+  // neither exhausts memory nor drops the order.
+  test('a very deeply nested payload keeps the order', () {
+    final deep = '${'[' * 100000}${']' * 100000}';
+    final payload = '{"experiments":['
+        '${experiment(1, '{"store_id":"city","2":"city"}')}'
+        '],"x":$deep}';
+    expect(switchbackClusterKeyOrders(payload)!.single.keys, ['store_id', '2']);
+  });
 }

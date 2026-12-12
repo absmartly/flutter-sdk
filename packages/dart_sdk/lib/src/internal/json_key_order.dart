@@ -177,11 +177,16 @@ class _Scanner {
   }
 
   // Walks the value at [i], whose path is [path], with an explicit stack, so
-  // nesting depth is bounded only by memory, not by the call stack (which on
-  // the web overflows at a few thousand levels).
+  // nesting depth is not limited by the call stack (which on the web
+  // overflows at a few thousand levels). A frame keeps only its parent and
+  // its own key or index; a full path is built only for a recorded cluster
+  // map, so a deep payload costs time and memory linear in its size.
   void value(final JsonPath path) {
     final List<_Frame> stack = [];
-    JsonPath current = path;
+    // Where the value about to be scanned sits: in [parent] at [step], or at
+    // the root when [parent] is null.
+    _Frame? parent;
+    Object? step;
     while (true) {
       _Frame? opened;
       skipWhitespace();
@@ -191,7 +196,7 @@ class _Scanner {
       final int c = json.codeUnitAt(i);
       if (c == 0x7b || c == 0x5b) {
         ++i;
-        opened = _Frame(current, c == 0x7b);
+        opened = _Frame(parent, step, c == 0x7b);
         stack.add(opened);
       } else if (c == 0x22) {
         string();
@@ -210,7 +215,7 @@ class _Scanner {
         }
       }
       // Find the next member or element to scan, closing finished containers.
-      JsonPath? next;
+      bool more = false;
       while (stack.isNotEmpty) {
         final _Frame frame = stack.last;
         final int close = frame.isObject ? 0x7d : 0x5d;
@@ -230,10 +235,11 @@ class _Scanner {
           }
         }
         opened = null;
+        parent = frame;
         if (frame.isObject) {
           final String key = string();
           expect(0x3a);
-          final JsonPath child = [...frame.path, key];
+          step = key;
           if (frame.clusterKeys != null) {
             if (!frame.clusterKeys!.contains(key)) {
               frame.clusterKeys!.add(key);
@@ -242,30 +248,42 @@ class _Scanner {
             // Its keys in wire order, first occurrence kept; a cluster map
             // nested in its values is recorded under its own path.
             ++i;
-            final _Frame clusters = _Frame(child, true)..clusterKeys = [];
-            found.add(ClusterKeyOrder(child, clusters.clusterKeys!));
+            final _Frame clusters = _Frame(frame, key, true)..clusterKeys = [];
+            found.add(ClusterKeyOrder(
+                [...path, ..._pathOf(clusters)], clusters.clusterKeys!));
             stack.add(clusters);
             opened = clusters;
             continue;
           }
-          next = child;
         } else {
-          next = [...frame.path, frame.index++];
+          step = frame.index++;
         }
+        more = true;
         break;
       }
-      if (next == null) {
+      if (!more) {
         return;
       }
-      current = next;
     }
+  }
+
+  // The path of [frame] below the scanned value.
+  static JsonPath _pathOf(final _Frame frame) {
+    final List<Object> steps = [];
+    for (_Frame? f = frame; f != null && f.parent != null; f = f.parent) {
+      steps.add(f.step!);
+    }
+    return steps.reversed.toList();
   }
 }
 
 class _Frame {
-  _Frame(this.path, this.isObject);
+  _Frame(this.parent, this.step, this.isObject);
 
-  final JsonPath path;
+  // The container holding this one and its key or index there; null for
+  // the scanned value itself.
+  final _Frame? parent;
+  final Object? step;
   final bool isObject;
   int index = 0;
   // Set for a "switchbackClusters" object: its keys in wire order.
