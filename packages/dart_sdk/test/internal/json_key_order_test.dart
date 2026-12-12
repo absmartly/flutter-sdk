@@ -80,6 +80,30 @@ void main() {
     expect(switchbackClusterKeyOrders('{"switchbackClusters":{"a"'), isNull);
   });
 
+  // A cluster map nested in an ignored root "switchbackClusters" value is
+  // recorded under its own path, never under the experiment's.
+  test('a cluster map nested in a cluster map keeps its own path', () {
+    final nested = '{"metadata":{"experiments":'
+        '[{"switchbackClusters":{"2":"x","store_id":"x"}}]}}';
+    for (final payload in [
+      '{"experiments":[${experiment(1, '{"store_id":"city","2":"city"}')}],'
+          '"switchbackClusters":$nested}',
+      '{"switchbackClusters":$nested,'
+          '"experiments":[${experiment(1, '{"store_id":"city","2":"city"}')}]}',
+    ]) {
+      expect(decodedOrders(payload), [
+        ['store_id', '2']
+      ]);
+      expect(
+          switchbackClusterKeyOrders(payload)!.map((o) => '${o.path}'),
+          containsAll([
+            '[experiments, 0, switchbackClusters]',
+            '[switchbackClusters, metadata, experiments, 0, '
+                'switchbackClusters]',
+          ]));
+    }
+  });
+
   test('a path that does not match keeps the decoded order', () {
     final decoded = {
       'switchbackClusters': {'a': 1}
@@ -148,6 +172,6 @@ void main() {
     final payload = '{"experiments":['
         '${experiment(1, '{"store_id":"city","2":"city"}')}'
         '],"x":$deep}';
-    expect(decodedOrders(payload).single.toSet(), {'store_id', '2'});
+    expect(decodedOrders(payload).single, ['store_id', '2']);
   });
 }

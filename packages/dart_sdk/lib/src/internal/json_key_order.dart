@@ -26,7 +26,7 @@ List<ClusterKeyOrder>? switchbackClusterKeyOrders(final String json) {
     scanner.value(const []);
     return scanner.found;
   } catch (_) {
-    // Malformed, or nested deeper than the scanner's stack allows.
+    // Malformed.
     return null;
   }
 }
@@ -176,90 +176,98 @@ class _Scanner {
     }
   }
 
+  // Walks the value at [i], whose path is [path], with an explicit stack, so
+  // nesting depth is bounded only by memory, not by the call stack (which on
+  // the web overflows at a few thousand levels).
   void value(final JsonPath path) {
-    skipWhitespace();
-    if (i >= json.length) {
-      fail();
-    }
-    final int c = json.codeUnitAt(i);
-    if (c == 0x7b) {
-      ++i;
-      if (peek(0x7d)) {
-        ++i;
-        return;
+    final List<_Frame> stack = [];
+    JsonPath current = path;
+    while (true) {
+      _Frame? opened;
+      skipWhitespace();
+      if (i >= json.length) {
+        fail();
       }
-      while (true) {
-        final String key = string();
-        expect(0x3a);
-        final JsonPath child = [...path, key];
-        if (key == 'switchbackClusters' && peek(0x7b)) {
-          found.add(ClusterKeyOrder(child, clusterKeys()));
+      final int c = json.codeUnitAt(i);
+      if (c == 0x7b || c == 0x5b) {
+        ++i;
+        opened = _Frame(current, c == 0x7b);
+        stack.add(opened);
+      } else if (c == 0x22) {
+        string();
+      } else {
+        // A number or literal: up to the next delimiter.
+        final int start = i;
+        while (i < json.length) {
+          final int d = json.codeUnitAt(i);
+          if (d == 0x2c || d == 0x7d || d == 0x5d || d <= 0x20) {
+            break;
+          }
+          ++i;
+        }
+        if (i == start) {
+          fail();
+        }
+      }
+      // Find the next member or element to scan, closing finished containers.
+      JsonPath? next;
+      while (stack.isNotEmpty) {
+        final _Frame frame = stack.last;
+        final int close = frame.isObject ? 0x7d : 0x5d;
+        if (identical(frame, opened) && peek(close)) {
+          ++i;
+          stack.removeLast();
+          opened = null;
+          continue;
+        }
+        if (!identical(frame, opened)) {
+          if (peek(0x2c)) {
+            ++i;
+          } else {
+            expect(close);
+            stack.removeLast();
+            continue;
+          }
+        }
+        opened = null;
+        if (frame.isObject) {
+          final String key = string();
+          expect(0x3a);
+          final JsonPath child = [...frame.path, key];
+          if (frame.clusterKeys != null) {
+            if (!frame.clusterKeys!.contains(key)) {
+              frame.clusterKeys!.add(key);
+            }
+          } else if (key == 'switchbackClusters' && peek(0x7b)) {
+            // Its keys in wire order, first occurrence kept; a cluster map
+            // nested in its values is recorded under its own path.
+            ++i;
+            final _Frame clusters = _Frame(child, true)..clusterKeys = [];
+            found.add(ClusterKeyOrder(child, clusters.clusterKeys!));
+            stack.add(clusters);
+            opened = clusters;
+            continue;
+          }
+          next = child;
         } else {
-          value(child);
+          next = [...frame.path, frame.index++];
         }
-        if (peek(0x2c)) {
-          ++i;
-          continue;
-        }
-        expect(0x7d);
-        return;
-      }
-    }
-    if (c == 0x5b) {
-      ++i;
-      if (peek(0x5d)) {
-        ++i;
-        return;
-      }
-      for (int index = 0;; ++index) {
-        value([...path, index]);
-        if (peek(0x2c)) {
-          ++i;
-          continue;
-        }
-        expect(0x5d);
-        return;
-      }
-    }
-    if (c == 0x22) {
-      string();
-      return;
-    }
-    // A number or literal: up to the next delimiter.
-    final int start = i;
-    while (i < json.length) {
-      final int d = json.codeUnitAt(i);
-      if (d == 0x2c || d == 0x7d || d == 0x5d || d <= 0x20) {
         break;
       }
-      ++i;
-    }
-    if (i == start) {
-      fail();
+      if (next == null) {
+        return;
+      }
+      current = next;
     }
   }
+}
 
-  // The keys of the object at [i], in wire order, first occurrence kept.
-  List<String> clusterKeys() {
-    expect(0x7b);
-    final List<String> keys = [];
-    if (peek(0x7d)) {
-      ++i;
-      return keys;
-    }
-    while (true) {
-      final String key = string();
-      if (!keys.contains(key)) {
-        keys.add(key);
-      }
-      expect(0x3a);
-      value(const []);
-      if (peek(0x2c)) {
-        ++i;
-        continue;
-      }
-      expect(0x7d);
-      return keys;
-    }
-  }
+class _Frame {
+  _Frame(this.path, this.isObject);
+
+  final JsonPath path;
+  final bool isObject;
+  int index = 0;
+  // Set for a "switchbackClusters" object: its keys in wire order.
+  List<String>? clusterKeys;
 }
