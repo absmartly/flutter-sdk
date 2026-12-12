@@ -122,6 +122,27 @@ class _OverridingContext extends Context {
   int getTreatment(String experimentName) => 7;
 }
 
+// A class that implements Context and answers every other member with null.
+// The SDK's library-private capture fields are never forwarded to its
+// noSuchMethod, so TreatmentBuilder falls back to its public reads.
+class _LenientContext implements Context {
+  @override
+  bool isReady() => true;
+
+  @override
+  bool isFailed() => false;
+
+  @override
+  int getTreatment(String experimentName) => 1;
+
+  @override
+  Assignment getAssignment(String experimentName) =>
+      Assignment()..variables = {'price': 20};
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => null;
+}
+
 void main() {
   testWidgets('TreatmentBuilder reads variables from the named experiment',
       (tester) async {
@@ -269,6 +290,34 @@ void main() {
     ));
     await tester.pump();
     expect(renderedVariant, 7);
+    expect(renderedVariables, {'price': 20});
+  });
+
+  testWidgets(
+      'TreatmentBuilder reads a Context whose noSuchMethod returns null '
+      'through its API', (tester) async {
+    final sdk = ABSmartly(ABSmartlyConfig.create()
+      ..setClient(Client.create(ClientConfig()
+        ..setEndpoint('https://test.absmartly.io/v1')
+        ..setAPIKey('test-api-key')
+        ..setApplication('test-app')
+        ..setEnvironment('development'))));
+    int? renderedVariant;
+    Map<String, dynamic>? renderedVariables;
+    await tester.pumpWidget(ABSmartlyProvider(
+      sdk: sdk,
+      context: _LenientContext(),
+      child: TreatmentBuilder(
+        name: 'exp_b',
+        builder: (_, variant, variables) {
+          renderedVariant = variant;
+          renderedVariables = variables;
+          return const SizedBox();
+        },
+      ),
+    ));
+    await tester.pump();
+    expect(renderedVariant, 1);
     expect(renderedVariables, {'price': 20});
   });
 }
