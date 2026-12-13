@@ -156,14 +156,14 @@ class Context {
   }
 
   List<String> getExperiments() {
-    checkReady(true);
+    _nested(() => checkReady(true));
 
     return List.generate(
         data_!.experiments.length, (index) => data_!.experiments[index].name);
   }
 
   ContextData getData() {
-    checkReady(true);
+    _nested(() => checkReady(true));
 
     return data_!;
   }
@@ -183,7 +183,7 @@ class Context {
   }
 
   void setCustomAssignment(String experimentName, int variant) {
-    checkNotClosed();
+    _nested(checkNotClosed);
 
     cassignments_[experimentName] = variant;
   }
@@ -207,7 +207,7 @@ class Context {
   /// Sets the UID of [unitType]. [uid] is a [String] or a [num]; a number
   /// keeps its type for hashing (JS context.ts unit()).
   void setUnit(final String unitType, covariant final Object uid) {
-    checkNotClosed();
+    _nested(checkNotClosed);
 
     if (uid is! String && uid is! num) {
       throw Exception("Unit '$unitType' must be a string or a number.");
@@ -279,7 +279,7 @@ class Context {
   }
 
   void setAttribute(String name, dynamic value) {
-    checkNotClosed();
+    _nested(checkNotClosed);
 
     attributes_
         .add(Attribute(name: name, value: value, setAt: clock_.millis()));
@@ -325,6 +325,18 @@ class Context {
     }
 
     return assignment.variant;
+  }
+
+  // Runs [read] as a read nested in any exposedTreatmentWithVariables in
+  // progress: a getTreatment it makes, directly or from an overridden
+  // method, never supplies that call's variables.
+  T _nested<T>(final T Function() read) {
+    ++_hookDepth;
+    try {
+      return read();
+    } finally {
+      --_hookDepth;
+    }
   }
 
   void _triggerExposures(final Assignment assignment) {
@@ -434,14 +446,14 @@ class Context {
     }
   }
 
-  int peekTreatment(final String experimentName) {
-    checkReady(true);
+  int peekTreatment(final String experimentName) => _nested(() {
+        checkReady(true);
 
-    return getAssignment(experimentName).variant;
-  }
+        return getAssignment(experimentName).variant;
+      });
 
   Map<String, List<String>> getVariableKeys() {
-    checkReady(true);
+    _nested(() => checkReady(true));
 
     final Map<String, List<String>> variableKeys = <String, List<String>>{};
 
@@ -454,7 +466,10 @@ class Context {
     return variableKeys;
   }
 
-  dynamic getVariableValue(final String key, final dynamic defaultValue) {
+  dynamic getVariableValue(final String key, final dynamic defaultValue) =>
+      _nested(() => _getVariableValue(key, defaultValue));
+
+  dynamic _getVariableValue(final String key, final dynamic defaultValue) {
     checkReady(true);
 
     if (_isHoldoutKey(key)) {
@@ -475,7 +490,10 @@ class Context {
     return defaultValue;
   }
 
-  dynamic peekVariableValue(final String key, final dynamic defaultValue) {
+  dynamic peekVariableValue(final String key, final dynamic defaultValue) =>
+      _nested(() => _peekVariableValue(key, defaultValue));
+
+  dynamic _peekVariableValue(final String key, final dynamic defaultValue) {
     checkReady(true);
 
     if (_isHoldoutKey(key)) {
@@ -491,7 +509,7 @@ class Context {
   }
 
   void track(final String goalName, final Map<String, dynamic>? properties) {
-    checkNotClosed();
+    _nested(checkNotClosed);
 
     final GoalAchievement achievement = GoalAchievement(
       name: goalName,
@@ -508,7 +526,7 @@ class Context {
   }
 
   Future<void> publish() {
-    checkNotClosed();
+    _nested(checkNotClosed);
 
     return flush();
   }
@@ -518,7 +536,7 @@ class Context {
   }
 
   Future<void> refresh() async {
-    checkNotClosed();
+    _nested(checkNotClosed);
 
     // A failed context is not recovered by a refresh (JS context.ts _refresh).
     if (failed_) {
@@ -1397,7 +1415,7 @@ class Context {
     // getAssignment or getExperiment override, or an event hook) reads the
     // clock itself.
     int? now;
-    if (experimentName == _lookupFor) {
+    if (experimentName == _lookupFor && _hookDepth == _lookupDepth) {
       now = _lookupNow;
       _lookupFor = null;
       _lookupNow = null;
@@ -1426,6 +1444,7 @@ class Context {
   // Set by _getAssignmentAt for its candidate.
   int? _lookupNow;
   String? _lookupFor;
+  int _lookupDepth = 0;
 
   // [experiment] is getAssignment's lookup, so a read consults getExperiment
   // once. [now] is the clock reading a switchback resolves at; read here when
@@ -1710,13 +1729,18 @@ class Context {
     // candidate leaves that candidate its reading.
     final int? outerNow = _lookupNow;
     final String? outerFor = _lookupFor;
+    final int outerDepth = _lookupDepth;
     _lookupNow = now;
     _lookupFor = experimentName;
+    // A read of the same experiment nested in an override runs deeper, so
+    // it does not take the candidate's reading.
+    _lookupDepth = _hookDepth;
     try {
       return getAssignment(experimentName);
     } finally {
       _lookupNow = outerNow;
       _lookupFor = outerFor;
+      _lookupDepth = outerDepth;
     }
   }
 
@@ -2153,7 +2177,7 @@ extension ContextExtensions on Context {
   }
 
   Set<String> getCustomFieldKeys() {
-    checkReady(true);
+    _nested(() => checkReady(true));
 
     return {
       for (final experiment in data_!.experiments)
@@ -2162,7 +2186,7 @@ extension ContextExtensions on Context {
   }
 
   dynamic getCustomFieldValue(final String experimentName, final String key) {
-    checkReady(true);
+    _nested(() => checkReady(true));
 
     final field = _customField(experimentName, key);
     if (field == null) {
@@ -2193,7 +2217,7 @@ extension ContextExtensions on Context {
 
   String? getCustomFieldValueType(
       final String experimentName, final String key) {
-    checkReady(true);
+    _nested(() => checkReady(true));
 
     return _customField(experimentName, key)?.type;
   }

@@ -2221,6 +2221,66 @@ void main() {
     });
   }
 
+  // An override reads its treatment, then peeks (treatment or variable);
+  // during the peek a checkReady or getAssignment override reads another
+  // arm 1 under other variables. Reads nested in a peek never supply the
+  // returned treatment's variables.
+  for (final peek in ['peekTreatment', 'peekVariableValue']) {
+    for (final hookIn in ['checkReady', 'getAssignment']) {
+      test('aReadNestedIn${hookIn}During${peek}NeverSuppliesTheVariables',
+          () async {
+        late _HookingContext hooked;
+        await h.create(dataOf([sb(2, hour)]),
+            subclass: (clock, config, data, provider, publisher, logger) =>
+                hooked = _HookingContext(
+                    clock, config, data, provider, publisher, logger,
+                    hookIn: hookIn, thenPeek: peek));
+        h.clock.now = anchor + hour + 10;
+        expect(expected2Arms[1], 1);
+        var fired = false;
+        hooked.onLookup = (ctx) {
+          if (fired || !hooked.peeking) {
+            return;
+          }
+          fired = true;
+          final reconfigured = sb(2, hour)..iteration = 2;
+          reconfigured.variants[1] =
+              ExperimentVariant(name: 'B', config: '{"sb.arm":99}');
+          ctx.setData(dataOf([reconfigured]));
+          ctx.setCustomAssignment('exp_sb', 1);
+          expect(ctx.getTreatment('exp_sb'), 1);
+        };
+        final treatment = exposedTreatmentWithVariables(hooked, 'exp_sb');
+        expect(fired, isTrue);
+        expect(treatment.key, 1);
+        expect(treatment.value, {'sb.arm': 1});
+      });
+    }
+  }
+
+  // A getAssignment override that reads the same experiment (through a
+  // public read) before super: the nested read reads the clock itself, and
+  // the lookup's candidate keeps the lookup's reading.
+  test('aSameExperimentReadNestedInGetAssignmentReadsItsOwnClock', () async {
+    late _HookingContext hooked;
+    await h.create(dataOf([sb(2, hour)]),
+        subclass: (clock, config, data, provider, publisher, logger) => hooked =
+            _HookingContext(clock, config, data, provider, publisher, logger,
+                hookIn: 'getAssignment'));
+    expect(expected2Arms[0], isNot(expected2Arms[1]));
+    var nested = false;
+    hooked.onLookup = (ctx) {
+      if (nested) {
+        return;
+      }
+      nested = true;
+      ctx.peekTreatment('exp_sb');
+    };
+    h.clock.now = anchor + hour + 10;
+    h.clock.nextRead = anchor + 10;
+    expect(hooked.peekVariableValue('sb.arm', -1), expected2Arms[0]);
+  });
+
   // A subclass that overrides getAssignment decides variable reads too, for
   // a switchback as for a unit experiment.
   for (final switchback in [false, true]) {
@@ -2370,7 +2430,8 @@ class _HookingContext extends Context {
       ContextDataProvider provider,
       ContextPublisher publisher,
       ContextEventLogger logger,
-      {this.hookIn})
+      {this.hookIn,
+      this.thenPeek})
       : super(
             clock,
             config,
@@ -2384,8 +2445,12 @@ class _HookingContext extends Context {
   void Function(Context context, EventType type, dynamic data)? beforeSuper;
   // Runs in the getExperiment or getAssignment override named [hookIn].
   final String? hookIn;
+  // After its first read, getTreatment peeks with this ('peekTreatment' or
+  // 'peekVariableValue') instead of reading a second time.
+  final String? thenPeek;
   void Function(Context context)? onLookup;
   bool secondRead = false;
+  bool peeking = false;
 
   bool _reading = false;
 
@@ -2397,6 +2462,19 @@ class _HookingContext extends Context {
     _reading = true;
     try {
       final int first = super.getTreatment(experimentName);
+      if (thenPeek != null) {
+        peeking = true;
+        try {
+          if (thenPeek == 'peekTreatment') {
+            peekTreatment(experimentName);
+          } else {
+            peekVariableValue('sb.arm', -1);
+          }
+        } finally {
+          peeking = false;
+        }
+        return first;
+      }
       if (hookIn == 'between') {
         onLookup?.call(this);
       }
