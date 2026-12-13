@@ -1714,13 +1714,17 @@ class Context {
   // applies) with the switchbacks it resolves sharing the lookup's clock
   // reading [now].
   Assignment _getAssignmentAt(final String experimentName, final int? now) {
+    // Restored afterwards, so a lookup nested in an enclosing lookup's
+    // candidate leaves that candidate its reading.
+    final int? outerNow = _lookupNow;
+    final String? outerFor = _lookupFor;
     _lookupNow = now;
     _lookupFor = experimentName;
     try {
       return getAssignment(experimentName);
     } finally {
-      _lookupNow = null;
-      _lookupFor = null;
+      _lookupNow = outerNow;
+      _lookupFor = outerFor;
     }
   }
 

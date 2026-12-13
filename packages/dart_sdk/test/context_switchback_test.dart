@@ -2112,6 +2112,32 @@ void main() {
     });
   }
 
+  // A variable lookup nested in another lookup's candidate (a getAssignment
+  // override reading another key before super) leaves the candidate the
+  // enclosing lookup's reading.
+  test('aNestedVariableLookupLeavesTheCandidateItsReading', () async {
+    final other = switchback(2, 'exp_other', 2, hour);
+    other.variants[0] = ExperimentVariant(name: 'A', config: '{"o.arm":0}');
+    other.variants[1] = ExperimentVariant(name: 'B', config: '{"o.arm":1}');
+    late _HookingContext hooked;
+    await h.create(dataOf([sb(2, hour), other]),
+        subclass: (clock, config, data, provider, publisher, logger) => hooked =
+            _HookingContext(clock, config, data, provider, publisher, logger,
+                hookIn: 'getAssignment'));
+    expect(expected2Arms[0], isNot(expected2Arms[1]));
+    h.clock.now = anchor + hour + 10;
+    var nested = false;
+    hooked.onLookup = (ctx) {
+      if (nested) {
+        return;
+      }
+      nested = true;
+      ctx.peekVariableValue('o.arm', -1);
+    };
+    h.clock.nextRead = anchor + 10;
+    expect(hooked.peekVariableValue('sb.arm', -1), expected2Arms[0]);
+  });
+
   // A subclass that overrides getAssignment decides variable reads too, for
   // a switchback as for a unit experiment.
   for (final switchback in [false, true]) {
