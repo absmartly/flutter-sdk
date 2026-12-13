@@ -97,26 +97,39 @@ class Context {
     setCustomAssignments(config.getCustomAssignments());
 
     readyFuture_ = Completer<void>();
+    // The callbacks run one level deeper too: a future completed
+    // synchronously may run them inside a capture.
     dataFuture.future.then((data) {
-      // As in 2.1, ready carries the fetched data, even when a setData
-      // override installs something else; a refresh that won carries its own.
-      final bool refreshWon = _refreshInstalled;
-      if (!refreshWon) {
-        setData(data);
-      }
-      _completeReady();
+      ++_hookDepth;
+      try {
+        // As in 2.1, ready carries the fetched data, even when a setData
+        // override installs something else; a refresh that won carries its
+        // own.
+        final bool refreshWon = _refreshInstalled;
+        if (!refreshWon) {
+          setData(data);
+        }
+        _completeReady();
 
-      _logEvent(EventType.ready, refreshWon ? data_ : data);
+        _logEvent(EventType.ready, refreshWon ? data_ : data);
 
-      if (!_refreshInstalled && getPendingCount() > 0) {
-        setTimeout();
+        if (!_refreshInstalled && getPendingCount() > 0) {
+          setTimeout();
+        }
+      } finally {
+        --_hookDepth;
       }
     }).catchError((exception) {
-      if (!_refreshInstalled) {
-        setDataFailed(exception);
+      ++_hookDepth;
+      try {
+        if (!_refreshInstalled) {
+          setDataFailed(exception);
+        }
+        _completeReady();
+        _logError(exception);
+      } finally {
+        --_hookDepth;
       }
-      _completeReady();
-      _logError(exception);
     });
   }
 
@@ -360,23 +373,25 @@ class Context {
     // variables.
     final bool direct = _hookDepth == _captureDepth;
     ++_hookDepth;
-    final Assignment assignment;
+    final int variant;
     try {
       checkReady(true);
-      assignment = getAssignment(experimentName);
+      final Assignment assignment = getAssignment(experimentName);
 
       if (!assignment.exposed) {
         _triggerExposures(assignment);
+      }
+      variant = assignment.variant;
+      // Read here too, at the depth of this call, in case an Assignment a
+      // subclass returns computes them.
+      if (direct && _capturingName == experimentName) {
+        _capturedTreatments.add(MapEntry(variant, assignment.variables));
       }
     } finally {
       --_hookDepth;
     }
 
-    if (direct && _capturingName == experimentName) {
-      _capturedTreatments.add(assignment);
-    }
-
-    return assignment.variant;
+    return variant;
   }
 
   void _triggerExposures(final Assignment assignment) {
@@ -636,44 +651,58 @@ class Context {
       }
 
       try {
+        // Run one level deeper: a provider's future completed synchronously
+        // may run this inside a capture.
         dataProvider_.getContextData().future.then((data) {
-          // The initial load failed while this refresh was in flight: a
-          // failed context stays failed, as a refresh started after the
-          // failure would (2.1 kept it failed too).
-          if (failed_) {
+          ++_hookDepth;
+          try {
+            // The initial load failed while this refresh was in flight: a
+            // failed context stays failed, as a refresh started after the
+            // failure would (2.1 kept it failed too).
+            if (failed_) {
+              refreshing_ = false;
+              _explicitRefresh = false;
+              refreshing.complete();
+              return;
+            }
+            final bool wasReady = isReady();
+            final int dataGeneration = _dataGeneration;
+            try {
+              setData(data);
+            } catch (error) {
+              fail(error);
+              return;
+            }
             refreshing_ = false;
+            final bool installed = _dataGeneration != dataGeneration;
+            if (installed) {
+              _refreshInstalled = true;
+            }
+            if (_explicitRefresh && _closeFailed && installed) {
+              _closeFailed = false;
+              setRefreshTimer();
+            }
             _explicitRefresh = false;
             refreshing.complete();
-            return;
+            _logEvent(EventType.refresh, data);
+            // This refresh made the context ready before the initial fetch
+            // settled: events queued before ready are due now. The ready future
+            // still completes when the initial fetch settles, so the ready and
+            // error events keep their 2.1 order.
+            if (!wasReady && getPendingCount() > 0) {
+              setTimeout();
+            }
+          } finally {
+            --_hookDepth;
           }
-          final bool wasReady = isReady();
-          final int dataGeneration = _dataGeneration;
+        }, onError: (error) {
+          ++_hookDepth;
           try {
-            setData(data);
-          } catch (error) {
             fail(error);
-            return;
+          } finally {
+            --_hookDepth;
           }
-          refreshing_ = false;
-          final bool installed = _dataGeneration != dataGeneration;
-          if (installed) {
-            _refreshInstalled = true;
-          }
-          if (_explicitRefresh && _closeFailed && installed) {
-            _closeFailed = false;
-            setRefreshTimer();
-          }
-          _explicitRefresh = false;
-          refreshing.complete();
-          _logEvent(EventType.refresh, data);
-          // This refresh made the context ready before the initial fetch
-          // settled: events queued before ready are due now. The ready future
-          // still completes when the initial fetch settles, so the ready and
-          // error events keep their 2.1 order.
-          if (!wasReady && getPendingCount() > 0) {
-            setTimeout();
-          }
-        }, onError: fail);
+        });
       } catch (error) {
         fail(error);
       }
@@ -2223,7 +2252,7 @@ class Context {
   Completer<void>? refreshFuture_;
   final Set<Future<void>> _inFlightFlushes = <Future<void>>{};
   String? _capturingName;
-  List<Assignment> _capturedTreatments = const [];
+  List<MapEntry<int, Map<String, dynamic>>> _capturedTreatments = const [];
   // How many SDK calls are running, and how many were when the capture
   // started. Every public method that can reach code a subclass or a
   // callback supplies (overridden methods, the event logger, the publisher,
@@ -2597,6 +2626,12 @@ class _HoldoutAssignment {
 /// that inherits or calls it), the variables come from the assignment that
 /// call resolved. Otherwise (an override that does not call it, or a class
 /// that implements [Context]) they are read through `getAssignment`.
+///
+/// Only a `getTreatment` the override makes itself supplies the variables:
+/// one made from code the SDK calls back (an overridden method, the event
+/// logger, the publisher or data provider, an [Assignment] getter) runs
+/// nested and is ignored. Code a subclass puts in an overridden field
+/// accessor (`closed_`, `pendingCount_`, ...) is not covered.
 MapEntry<int, Map<String, dynamic>> exposedTreatmentWithVariables(
     final Context context, final String experimentName) {
   final _Capture? outer = _startCapture(context, experimentName);
@@ -2604,15 +2639,12 @@ MapEntry<int, Map<String, dynamic>> exposedTreatmentWithVariables(
     final int variant = context.getTreatment(experimentName);
     // The variables of a read that resolved the variant returned, so the pair
     // is consistent however many reads an override or a logger makes.
-    final Assignment? resolved = outer == null
+    final MapEntry<int, Map<String, dynamic>>? resolved = outer == null
         ? null
         : context._capturedTreatments
-            .lastWhereOrNull((assignment) => assignment.variant == variant);
-    return MapEntry(
-        variant,
-        resolved != null
-            ? resolved.variables
-            : context.getAssignment(experimentName).variables);
+            .lastWhereOrNull((captured) => captured.key == variant);
+    return resolved ??
+        MapEntry(variant, context.getAssignment(experimentName).variables);
   } finally {
     if (outer != null) {
       context._capturingName = outer.name;
@@ -2628,7 +2660,7 @@ class _Capture {
   _Capture(this.name, this.captured, this.depth);
 
   final String? name;
-  final List<Assignment> captured;
+  final List<MapEntry<int, Map<String, dynamic>>> captured;
   final int depth;
 }
 

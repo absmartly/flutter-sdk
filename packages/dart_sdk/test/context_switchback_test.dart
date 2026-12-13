@@ -2338,6 +2338,76 @@ void main() {
     });
   }
 
+  // An Assignment a getAssignment override returns may compute its variant
+  // (a getter). It is read within the treatment read, so a read the getter
+  // makes is nested and never supplies the returned treatment's variables.
+  test('aReadFromAnAssignmentGetterNeverSuppliesTheVariables', () async {
+    late _HookingContext hooked;
+    await h.create(dataOf([sb(2, hour)]),
+        subclass: (clock, config, data, provider, publisher, logger) => hooked =
+            _HookingContext(clock, config, data, provider, publisher, logger,
+                hookIn: 'Assignment.variant'));
+    h.clock.now = anchor + hour + 10;
+    expect(expected2Arms[1], 1);
+    // The getter reads once the second read's exposure is queued, i.e. when
+    // getTreatment reads the variant it returns.
+    var armed = false;
+    h.capture.onExposure = (ctx, exposure) {
+      if (hooked.secondRead && exposure.variant == 0) {
+        armed = true;
+      }
+    };
+    var fired = false;
+    hooked.onLookup = (ctx) {
+      if (fired || !armed) {
+        return;
+      }
+      fired = true;
+      final reconfigured = sb(2, hour)..iteration = 2;
+      reconfigured.variants[1] =
+          ExperimentVariant(name: 'B', config: '{"sb.arm":99}');
+      ctx.setData(dataOf([reconfigured]));
+      ctx.setCustomAssignment('exp_sb', 1);
+      expect(ctx.getTreatment('exp_sb'), 1);
+      ctx.setCustomAssignment('exp_sb', 0);
+    };
+    final treatment = exposedTreatmentWithVariables(hooked, 'exp_sb');
+    expect(fired, isTrue);
+    expect(treatment.key, 1);
+    expect(treatment.value, {'sb.arm': 1});
+  });
+
+  // A provider whose completer the app completes synchronously, between the
+  // override's reads, runs the refresh continuation there; what it runs is
+  // nested.
+  test('aSynchronousRefreshNeverSuppliesTheVariables', () async {
+    late _HookingContext hooked;
+    final provider = _SyncProvider();
+    await h.create(dataOf([sb(2, hour)]),
+        subclass: (clock, config, data, _, publisher, logger) => hooked =
+            _HookingContext(clock, config, data, provider, publisher, logger,
+                hookIn: 'refresh', thenCall: 'refresh'));
+    h.clock.now = anchor + hour + 10;
+    expect(expected2Arms[1], 1);
+    final reconfigured = sb(2, hour)..iteration = 2;
+    reconfigured.variants[1] =
+        ExperimentVariant(name: 'B', config: '{"sb.arm":99}');
+    var fired = false;
+    hooked.onLookup = (ctx) {
+      if (fired) {
+        return;
+      }
+      fired = true;
+      ctx.setCustomAssignment('exp_sb', 1);
+      expect(ctx.getTreatment('exp_sb'), 1);
+    };
+    hooked.afterCall = () => provider.pending!.complete(dataOf([reconfigured]));
+    final treatment = exposedTreatmentWithVariables(hooked, 'exp_sb');
+    expect(fired, isTrue);
+    expect(treatment.key, 1);
+    expect(treatment.value, {'sb.arm': 1});
+  });
+
   // A subclass that overrides getAssignment decides variable reads too, for
   // a switchback as for a unit experiment.
   for (final switchback in [false, true]) {
@@ -2509,6 +2579,7 @@ class _HookingContext extends Context {
   // After its first read, getTreatment calls this SDK method instead.
   final String? thenCall;
   bool calling = false;
+  void Function()? afterCall;
   void Function(Context context)? onLookup;
   bool secondRead = false;
   bool peeking = false;
@@ -2555,6 +2626,10 @@ class _HookingContext extends Context {
               break;
             case 'finalize':
               finalize().catchError((_) {});
+              break;
+            case 'refresh':
+              refresh().catchError((_) {});
+              afterCall?.call();
               break;
           }
         } finally {
@@ -2668,7 +2743,18 @@ class _HookingContext extends Context {
     if (hookIn == 'getAssignment' && !calling) {
       onLookup?.call(this);
     }
-    return super.getAssignment(experimentName);
+    final Assignment assignment = super.getAssignment(experimentName);
+    return hookIn == 'Assignment.variant'
+        ? _ComputingAssignment(assignment, () => onLookup?.call(this))
+        : assignment;
+  }
+
+  @override
+  void setData(ContextData data) {
+    super.setData(data);
+    if (hookIn == 'refresh' && calling) {
+      onLookup?.call(this);
+    }
   }
 }
 
@@ -2683,4 +2769,32 @@ class _CallbackPublisher implements ContextPublisher {
     onPublish(context);
     return Completer<void>()..complete();
   }
+}
+
+// An Assignment whose variant getter runs [onRead] before answering.
+class _ComputingAssignment extends Assignment {
+  _ComputingAssignment(Assignment source, this.onRead) {
+    name = source.name;
+    super.variant = source.variant;
+    variables = source.variables;
+    exposed = source.exposed;
+    assigned = source.assigned;
+  }
+
+  final void Function() onRead;
+
+  @override
+  int get variant {
+    onRead();
+    return super.variant;
+  }
+}
+
+// A provider whose synchronous completer the test completes ([pending]).
+class _SyncProvider implements ContextDataProvider {
+  Completer<ContextData>? pending;
+
+  @override
+  Completer<ContextData> getContextData() =>
+      pending = Completer<ContextData>.sync();
 }
