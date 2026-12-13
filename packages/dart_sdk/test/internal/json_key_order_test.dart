@@ -69,8 +69,6 @@ void main() {
     ]);
   });
 
-  // Only experiments[i].switchbackClusters is recorded, the one map the SDK
-  // reads; cluster-shaped maps anywhere else are skipped.
   test('the scanner records only the root experiments\' cluster maps', () {
     expect(
         switchbackClusterKeyOrders('{"a":"switchbackClusters",'
@@ -91,8 +89,6 @@ void main() {
     expect(switchbackClusterKeyOrders('{"switchbackClusters":{"a"'), isNull);
   });
 
-  // A metadata or nested cluster-shaped map, before or after experiments,
-  // never reorders an experiment's map nor is applied to another experiment.
   test('a cluster map outside the experiments array is never applied', () {
     final metadata = '{"metadata":{"experiments":'
         '[{"switchbackClusters":{"2":"x","store_id":"x"}}]}}';

@@ -349,7 +349,6 @@ void main() {
       };
       context = await _create(publisher);
       context.track('first', null);
-      // The publisher, and the close() it calls, run in this zone.
       runZonedGuarded(() {
         context.publish().catchError((_) {});
       }, (error, stack) => unhandled.add(error));
@@ -370,7 +369,6 @@ void main() {
       'when its resend of an earlier nested batch fails', () async {
     final unhandled = <Object>[];
     Object? callerError;
-    // Calls that return null fail at once; the others are delivered.
     final publisher = ControlledPublisher(failAfterHeld: true);
     publisher.onPublish = (call) {
       if (call == 1) {
@@ -470,8 +468,6 @@ void main() {
     await Future<void>.delayed(Duration.zero);
 
     expect(microtasks, lessThan(100));
-    // The nested close sent nothing, so it settles no later than the
-    // publish whose batch it waited behind.
     expect(settled, ['nested', 'outer']);
     expect(context.isClosed(), isTrue);
     expect(publisher.sent, [

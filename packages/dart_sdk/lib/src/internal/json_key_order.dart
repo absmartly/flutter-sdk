@@ -29,7 +29,6 @@ List<ClusterKeyOrder>? switchbackClusterKeyOrders(final String json) {
     scanner.value();
     return scanner.found;
   } catch (_) {
-    // Malformed.
     return null;
   }
 }
@@ -184,8 +183,6 @@ class _Scanner {
   // levels) and a deep payload costs time and memory linear in its size.
   void value() {
     final List<_Frame> stack = [];
-    // Where the value about to be scanned sits: in [parent] at [step], or at
-    // the root when [parent] is null.
     _Frame? parent;
     Object? step;
     while (true) {
@@ -202,7 +199,6 @@ class _Scanner {
       } else if (c == 0x22) {
         string();
       } else {
-        // A number or literal: up to the next delimiter.
         final int start = i;
         while (i < json.length) {
           final int d = json.codeUnitAt(i);
@@ -215,7 +211,6 @@ class _Scanner {
           fail();
         }
       }
-      // Find the next member or element to scan, closing finished containers.
       bool more = false;
       while (stack.isNotEmpty) {
         final _Frame frame = stack.last;
@@ -284,8 +279,6 @@ class _Scanner {
 class _Frame {
   _Frame(this.parent, this.step, this.isObject);
 
-  // The container holding this one and its key or index there; null for
-  // the root.
   final _Frame? parent;
   final Object? step;
   final bool isObject;

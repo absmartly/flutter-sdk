@@ -604,8 +604,6 @@ class Context {
       return Future.value();
     }
 
-    // Inside the publisher: the batches already out, including the publish
-    // that called this close().
     final Set<Future<void>> alreadySent =
         _publisherRunning ? Set.of(_inFlightFlushes) : const {};
 
