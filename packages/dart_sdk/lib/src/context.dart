@@ -885,26 +885,24 @@ class Context {
       final int? startAt,
       final int? periodMs,
       final String? designType) {
-    final Experiment experiment = entry.data;
     return Experiment.switchbackClustersEqual(
             entry._switchbackClusters, clusters) &&
         const ListEquality()
             .equals(entry._switchbackClusterValues, clusterValues) &&
-        experiment.switchbackStartAt == startAt &&
-        experiment.switchbackPeriodMs == periodMs &&
-        experiment.switchbackDesignType == designType;
+        entry._switchbackStartAt == startAt &&
+        entry._switchbackPeriodMs == periodMs &&
+        entry._switchbackDesignType == designType;
   }
 
   static void _pinSwitchbackConfig(
       final Assignment assignment, final ExperimentVariables entry) {
     assignment._switchback = entry._switchback;
     if (entry._switchback) {
-      final Experiment experiment = entry.data;
       assignment._switchbackClusters = entry._switchbackClusters;
       assignment._switchbackClusterValues = entry._switchbackClusterValues;
-      assignment._switchbackStartAt = experiment.switchbackStartAt;
-      assignment._switchbackPeriodMs = experiment.switchbackPeriodMs;
-      assignment._switchbackDesignType = experiment.switchbackDesignType;
+      assignment._switchbackStartAt = entry._switchbackStartAt;
+      assignment._switchbackPeriodMs = entry._switchbackPeriodMs;
+      assignment._switchbackDesignType = entry._switchbackDesignType;
     }
   }
 
@@ -912,9 +910,9 @@ class Context {
   // start that is set, hour aligned and in [0, 10000-01-01) (it is used as
   // served, never rounded), a period > 0 and at least two arms. An unservable
   // schedule only replaces the draw: assignment rules and full-on still apply.
-  static bool _switchbackScheduleServable(final Experiment experiment) {
-    final int? startAt = experiment.switchbackStartAt;
-    final int? periodMs = experiment.switchbackPeriodMs;
+  static bool _switchbackScheduleServable(final ExperimentVariables entry) {
+    final int? startAt = entry._switchbackStartAt;
+    final int? periodMs = entry._switchbackPeriodMs;
     if (startAt == null ||
         startAt < 0 ||
         startAt >= _switchbackMaxAnchorMs ||
@@ -924,7 +922,7 @@ class Context {
     if (periodMs == null || periodMs <= 0) {
       return false;
     }
-    return experiment.split.length >= 2;
+    return entry.data.split.length >= 2;
   }
 
   // periodIndex = floorDiv(now - switchbackStartAt, switchbackPeriodMs), as
@@ -938,11 +936,11 @@ class Context {
     if (!entry._switchbackServable || entry._switchbackSources == null) {
       return null;
     }
-    final int startAt = entry.data.switchbackStartAt!;
+    final int startAt = entry._switchbackStartAt!;
     if (now < startAt) {
       return null;
     }
-    return (now - startAt) ~/ entry.data.switchbackPeriodMs!;
+    return (now - startAt) ~/ entry._switchbackPeriodMs!;
   }
 
   // Port of the Collector's ContextAPI.switchbackServing at `now` (see
@@ -1023,20 +1021,18 @@ class Context {
     if (previous == null || !previous._switchback) {
       return false;
     }
-    final Experiment a = previous.data;
-    final Experiment b = installed.data;
-    return a.id == b.id &&
-        a.iteration == b.iteration &&
+    return previous._switchbackId == installed._switchbackId &&
+        previous._switchbackIteration == installed._switchbackIteration &&
         _sameSwitchbackGrid(
             previous,
             installed._switchbackClusters,
             installed._switchbackClusterValues,
-            b.switchbackStartAt,
-            b.switchbackPeriodMs,
-            b.switchbackDesignType) &&
+            installed._switchbackStartAt,
+            installed._switchbackPeriodMs,
+            installed._switchbackDesignType) &&
         ((previous._switchbackSources != null &&
                 installed._switchbackSources != null) ||
-            a.unitType == b.unitType);
+            previous._switchbackUnitType == installed._switchbackUnitType);
   }
 
   // An epoch is stale once the installed definition is absent, not
@@ -1853,10 +1849,17 @@ class Context {
             clusters == null ? null : Map.unmodifiable(clusters);
         experimentVariables._switchbackClusterValues =
             clusterValues == null ? null : List.unmodifiable(clusterValues);
+        experimentVariables._switchbackId = experiment.id;
+        experimentVariables._switchbackIteration = experiment.iteration;
+        experimentVariables._switchbackUnitType = experiment.unitType;
+        experimentVariables._switchbackStartAt = experiment.switchbackStartAt;
+        experimentVariables._switchbackPeriodMs = experiment.switchbackPeriodMs;
+        experimentVariables._switchbackDesignType =
+            experiment.switchbackDesignType;
         experimentVariables._switchbackSources =
             SwitchbackServing.sources(experimentVariables._switchbackClusters);
         experimentVariables._switchbackServable =
-            _switchbackScheduleServable(experiment);
+            _switchbackScheduleServable(experimentVariables);
       } else if (holdoutsById.isNotEmpty) {
         experimentVariables._holdouts =
             _resolveHoldouts(experiment.holdoutIds, holdoutsById);
@@ -2196,11 +2199,18 @@ class ExperimentVariables {
   // parsed path. Null when the map is missing, empty or unreadable: the
   // legacy path.
   List<SwitchbackSource>? _switchbackSources;
-  // Copies of the cluster map and value allow-list taken when installed, so
-  // a caller editing the Experiment's own collections afterwards neither
-  // changes what is served nor hides that change from the next install.
+  // The switchback identity as installed (id, iteration, unitType, cluster
+  // map, value allow-list, start, period and design), copied from the
+  // Experiment, so a caller editing that object afterwards neither changes
+  // what is served nor hides the change from the next install.
+  int _switchbackId = 0;
+  int _switchbackIteration = 0;
+  String? _switchbackUnitType;
   Map<String, String?>? _switchbackClusters;
   List<String>? _switchbackClusterValues;
+  int? _switchbackStartAt;
+  int? _switchbackPeriodMs;
+  String? _switchbackDesignType;
   bool _switchbackServable = false;
   // Carried over from the previous install while the switchback identity is
   // unchanged, otherwise a fresh value.

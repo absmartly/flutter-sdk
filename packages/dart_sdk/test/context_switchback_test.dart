@@ -946,9 +946,45 @@ void main() {
     expect(context.getPendingCount(), 50);
   });
 
-  // The grid is copied when installed: an app that edits its Experiment's
-  // cluster map in place and installs the same object again gets the new
-  // mapping at once, as it would with a new object.
+  // A provider that edits and reinstalls the same Experiment: the grid it
+  // installed is compared, not the object, so moving the start away and back
+  // with no read in between still starts a new epoch, and the next read is
+  // exposed again. An unchanged reinstall of that object keeps its slot.
+  for (final field in ['start', 'period', 'iteration']) {
+    test('aReusedExperimentWhose${field}ChangesAndRevertsIsExposedAgain',
+        () async {
+      final experiment = sb(2, hour);
+      final context = await h.create(dataOf([experiment]));
+      h.clock.now = anchor + 10;
+      final int variant = context.getTreatment('exp_sb');
+      expect(context.getPendingCount(), 1);
+
+      await h.refreshTo(context, [experiment]);
+      expect(context.getTreatment('exp_sb'), variant);
+      expect(context.getPendingCount(), 1);
+
+      void set(bool changed) {
+        switch (field) {
+          case 'start':
+            experiment.switchbackStartAt = changed ? anchor - day : anchor;
+            break;
+          case 'period':
+            experiment.switchbackPeriodMs = changed ? 2 * hour : hour;
+            break;
+          default:
+            experiment.iteration = changed ? 2 : 1;
+        }
+      }
+
+      set(true);
+      await h.refreshTo(context, [experiment]);
+      set(false);
+      await h.refreshTo(context, [experiment]);
+      expect(context.getTreatment('exp_sb'), variant);
+      expect(context.getPendingCount(), 2);
+    });
+  }
+
   test('aClusterMapEditedInPlaceIsServedWhenReinstalled', () async {
     final experiment = sb(2, hour)..switchbackClusters = {unitType: 'city'};
     final context =
