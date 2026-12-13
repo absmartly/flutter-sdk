@@ -886,6 +886,23 @@ void main() {
           throwsA(isA<Exception>()));
     });
 
+    // As in 2.x, a warm read looks the experiment up through getExperiment,
+    // so an override that hides it serves the not-running control.
+    test('aWarmReadHonoursAGetExperimentOverride', () async {
+      final config = ContextConfig.create()..setUnits(units);
+      final context = _HidingContext(clock, config, dataFutureReady,
+          dataProvider, eventHandler, variableParser, audienceMatcher);
+      await context.waitUntilReady();
+      final int variant = expectedVariants['exp_test_ab']!;
+      expect(variant, isNot(0));
+      expect(context.getTreatment('exp_test_ab'), variant);
+      context.hidden.add('exp_test_ab');
+      expect(context.getTreatment('exp_test_ab'), 0);
+      expect(context.getAssignment('exp_test_ab').assigned, isFalse);
+      context.hidden.clear();
+      expect(context.getTreatment('exp_test_ab'), variant);
+    });
+
     test('peekTreatment', () async {
       final Context context = createReadyContext();
       await context.waitUntilReady();
@@ -4580,6 +4597,27 @@ class _InstallingContext extends Context {
 
   @override
   void setData(ContextData data) => super.setData(installed);
+}
+
+class _HidingContext extends Context {
+  _HidingContext(
+      Clock clock,
+      ContextConfig config,
+      Completer<ContextData> dataFuture,
+      ContextDataProvider dataProvider,
+      ContextEventHandler eventHandler,
+      VariableParser variableParser,
+      AudienceMatcher audienceMatcher)
+      : super(clock, config, dataFuture, dataProvider, eventHandler,
+            variableParser, audienceMatcher, null);
+
+  final Set<String> hidden = {};
+
+  @override
+  ExperimentVariables? getExperiment(final String experimentName) =>
+      hidden.contains(experimentName)
+          ? null
+          : super.getExperiment(experimentName);
 }
 
 class _StringHashContext extends Context {

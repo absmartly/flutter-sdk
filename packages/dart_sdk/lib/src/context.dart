@@ -1412,8 +1412,10 @@ class Context {
     // A unit experiment's cached slot is checked as it was before
     // switchbacks, so a payload without switchbacks costs nothing extra per
     // read. A unit slot never belongs to a switchback epoch.
-    // The slot it rejects is not checked again.
-    final ExperimentVariables? experiment = index_[experimentName];
+    // The slot it rejects is not checked again. The lookup goes through
+    // getExperiment, as 2.x did, so an override that hides an experiment
+    // applies to a warm slot too.
+    final ExperimentVariables? experiment = getExperiment(experimentName);
     Assignment? rejected;
     if (experiment == null || !experiment._switchback) {
       final Assignment? cached = assignmentCache_[experimentName];
