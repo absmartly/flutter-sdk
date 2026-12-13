@@ -310,7 +310,7 @@ class Context {
       _triggerExposures(assignment);
     }
 
-    if (_capturingName == experimentName) {
+    if (_capturingName == experimentName && _loggerDepth == _captureDepth) {
       _capturedTreatments.add(assignment);
     }
 
@@ -1997,9 +1997,13 @@ class Context {
   // A throwing event logger must not change control flow (JS context.ts
   // _logEvent/_logError swallow observer exceptions).
   void logEvent(EventType event, dynamic data) {
+    ++_loggerDepth;
     try {
       eventLogger_?.handleEvent(this, event, data);
-    } catch (_) {}
+    } catch (_) {
+    } finally {
+      --_loggerDepth;
+    }
   }
 
   void logError(error) {
@@ -2070,6 +2074,11 @@ class Context {
   // experiment it reads and the assignments getTreatment resolved for it.
   String? _capturingName;
   List<Assignment> _capturedTreatments = const [];
+  // How many event loggers are running, and how many were when the capture
+  // started: a read a logger makes during the captured read is its own, and
+  // never supplies the captured treatment's variables.
+  int _loggerDepth = 0;
+  int _captureDepth = 0;
   int _nestedFailures = 0;
   Object? _nestedError;
   int _nestedSends = 0;
@@ -2385,6 +2394,7 @@ MapEntry<int, Map<String, dynamic>> exposedTreatmentWithVariables(
     if (outer != null) {
       context._capturingName = outer.name;
       context._capturedTreatments = outer.captured;
+      context._captureDepth = outer.depth;
     }
   }
 }
@@ -2392,10 +2402,11 @@ MapEntry<int, Map<String, dynamic>> exposedTreatmentWithVariables(
 // The capture state of an enclosing exposedTreatmentWithVariables call (one
 // made by a logger during a read), restored when the inner call ends.
 class _Capture {
-  _Capture(this.name, this.captured);
+  _Capture(this.name, this.captured, this.depth);
 
   final String? name;
   final List<Assignment> captured;
+  final int depth;
 }
 
 // Starts recording the reads of [experimentName] and returns the state it
@@ -2403,10 +2414,11 @@ class _Capture {
 // implements Context in another library).
 _Capture? _startCapture(final Context context, final String experimentName) {
   try {
-    final _Capture outer =
-        _Capture(context._capturingName, context._capturedTreatments);
+    final _Capture outer = _Capture(context._capturingName,
+        context._capturedTreatments, context._captureDepth);
     context._capturingName = experimentName;
     context._capturedTreatments = [];
+    context._captureDepth = context._loggerDepth;
     return outer;
   } on NoSuchMethodError {
     return null;

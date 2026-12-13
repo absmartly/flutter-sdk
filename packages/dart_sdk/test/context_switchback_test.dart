@@ -1992,6 +1992,36 @@ void main() {
     }
   }
 
+  // An override reads twice and returns its first read (arm 1); between its
+  // reads it sets a custom assignment, so its second read is arm 0. The
+  // exposure logger of that second read installs a config whose arm 1 has
+  // other variables and reads arm 1. The returned arm 1's variables come from
+  // the override's own read, never from the logger's.
+  test('aLoggersReadNeverSuppliesTheReturnedTreatmentsVariables', () async {
+    final context = await h.create(dataOf([sb(2, hour)]),
+        subclass: (clock, config, data, provider, publisher, logger) =>
+            _TwoReadContext(
+                clock, config, data, provider, publisher, logger, false,
+                between: (ctx) => ctx.setCustomAssignment('exp_sb', 0)));
+    h.clock.now = anchor + hour + 10;
+    expect(expected2Arms[1], 1);
+    h.capture.onExposure = (ctx, exposure) {
+      if (exposure.variant != 0) {
+        return;
+      }
+      final reconfigured = sb(2, hour)..iteration = 2;
+      reconfigured.variants[1] =
+          ExperimentVariant(name: 'B', config: '{"sb.arm":99}');
+      ctx.setData(dataOf([reconfigured]));
+      ctx.setCustomAssignment('exp_sb', 1);
+      expect(ctx.getTreatment('exp_sb'), 1);
+      expect(ctx.getAssignment('exp_sb').variables, {'sb.arm': 99});
+    };
+    final treatment = exposedTreatmentWithVariables(context, 'exp_sb');
+    expect(treatment.key, 1);
+    expect(treatment.value, {'sb.arm': 1});
+  });
+
   // A customer Experiment whose noSuchMethod returns normally: its switchback
   // fields live in the SDK's per-object storage, and the context serves it as
   // a switchback.
@@ -2026,7 +2056,8 @@ class _TwoReadContext extends Context {
       ContextDataProvider provider,
       ContextPublisher publisher,
       ContextEventLogger logger,
-      this.returnSecond)
+      this.returnSecond,
+      {this.between})
       : super(
             clock,
             config,
@@ -2038,10 +2069,12 @@ class _TwoReadContext extends Context {
             logger);
 
   final bool returnSecond;
+  final void Function(Context context)? between;
 
   @override
   int getTreatment(String experimentName) {
     final int first = super.getTreatment(experimentName);
+    between?.call(this);
     final int second = super.getTreatment(experimentName);
     return returnSecond ? second : first;
   }
