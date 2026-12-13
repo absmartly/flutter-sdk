@@ -1,7 +1,8 @@
 // Java's String.trim(): strips leading and trailing characters up to U+0020
-// and nothing else. Dart's trim() strips Unicode whitespace instead (it also
-// strips U+00A0, U+0085 and U+2000-U+200A, and keeps U+0000-U+0008), so what
-// the Collector and the Java SDK compare after trim() is trimmed with this.
+// and nothing else. Dart's trim() strips Unicode whitespace instead (U+00A0,
+// U+0085 and U+2000-U+200A among others) and keeps the other control
+// characters below U+0020, so what the Collector and the Java SDK compare
+// after trim() is trimmed with this.
 String javaTrim(final String value) {
   int start = 0;
   int end = value.length;
