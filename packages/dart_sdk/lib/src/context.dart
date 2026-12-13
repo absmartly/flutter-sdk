@@ -1398,11 +1398,16 @@ class Context {
 
   Assignment getAssignment(final String experimentName) {
     ContextCounters.assignmentLookups++;
-    // A variable lookup's clock reading, taken before anything else, so a
-    // read nested in this one (from a getExperiment override or an event
-    // hook) reads the clock itself.
-    final int? now = _lookupNow;
-    _lookupNow = null;
+    // A variable lookup's clock reading, for its candidate only and taken
+    // before anything else, so any other read nested in the lookup (from a
+    // getAssignment or getExperiment override, or an event hook) reads the
+    // clock itself.
+    int? now;
+    if (experimentName == _lookupFor) {
+      now = _lookupNow;
+      _lookupFor = null;
+      _lookupNow = null;
+    }
     // A unit experiment's cached slot is checked as it was before
     // switchbacks, so a payload without switchbacks costs nothing extra per
     // read. A unit slot never belongs to a switchback epoch.
@@ -1425,8 +1430,10 @@ class Context {
   }
 
   // The clock reading a variable-key lookup shares among the switchbacks it
-  // resolves through getAssignment; null outside such a lookup.
+  // resolves through getAssignment, and the candidate it is for; null
+  // outside such a lookup.
   int? _lookupNow;
+  String? _lookupFor;
 
   // [experiment] is getAssignment's lookup, so a read consults getExperiment
   // once. [now] is the clock reading a switchback resolves at; read here when
@@ -1708,10 +1715,12 @@ class Context {
   // reading [now].
   Assignment _getAssignmentAt(final String experimentName, final int? now) {
     _lookupNow = now;
+    _lookupFor = experimentName;
     try {
       return getAssignment(experimentName);
     } finally {
       _lookupNow = null;
+      _lookupFor = null;
     }
   }
 

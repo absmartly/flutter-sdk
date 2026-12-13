@@ -2083,30 +2083,34 @@ void main() {
     });
   }
 
-  // A read nested in a getExperiment override during a variable lookup reads
-  // the clock itself; the lookup's candidate keeps the lookup's reading.
-  test('aReadNestedInALookupOverrideReadsItsOwnClock', () async {
-    late _HookingContext hooked;
-    await h.create(dataOf([sb(2, hour), switchback(2, 'exp_other', 2, hour)]),
-        subclass: (clock, config, data, provider, publisher, logger) => hooked =
-            _HookingContext(clock, config, data, provider, publisher, logger,
-                hookIn: 'getExperiment'));
-    expect(expected2Arms[0], isNot(expected2Arms[1]));
-    h.clock.now = anchor + hour + 10;
-    var nested = false;
-    hooked.onLookup = (ctx) {
-      if (nested) {
-        return;
-      }
-      nested = true;
-      ctx.peekTreatment('exp_other');
-    };
-    // The lookup's single reading is in period 0; the nested read's is in
-    // period 1.
-    h.clock.nextRead = anchor + 10;
-    expect(hooked.peekVariableValue('sb.arm', -1), expected2Arms[0]);
-    expect(switchbackResolutionForTest(hooked, 'exp_other'), isNotNull);
-  });
+  // A read nested in a getExperiment or getAssignment override during a
+  // variable lookup reads the clock itself; the lookup's candidate keeps the
+  // lookup's reading.
+  for (final hookIn in ['getExperiment', 'getAssignment']) {
+    test('aReadNestedIn${hookIn}ReadsItsOwnClock', () async {
+      late _HookingContext hooked;
+      await h.create(dataOf([sb(2, hour), switchback(2, 'exp_other', 2, hour)]),
+          subclass: (clock, config, data, provider, publisher, logger) =>
+              hooked = _HookingContext(
+                  clock, config, data, provider, publisher, logger,
+                  hookIn: hookIn));
+      expect(expected2Arms[0], isNot(expected2Arms[1]));
+      h.clock.now = anchor + hour + 10;
+      var nested = false;
+      hooked.onLookup = (ctx) {
+        if (nested) {
+          return;
+        }
+        nested = true;
+        ctx.peekTreatment('exp_other');
+      };
+      // The lookup's single reading is in period 0; the nested read's is in
+      // period 1.
+      h.clock.nextRead = anchor + 10;
+      expect(hooked.peekVariableValue('sb.arm', -1), expected2Arms[0]);
+      expect(switchbackResolutionForTest(hooked, 'exp_other'), isNotNull);
+    });
+  }
 
   // A subclass that overrides getAssignment decides variable reads too, for
   // a switchback as for a unit experiment.
