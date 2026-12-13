@@ -959,11 +959,10 @@ class Context {
       return SwitchbackServing.legacy(entry.data.unitType, units);
     }
     return SwitchbackServing.resolve(
-        sources, entry._switchbackClusterValues, units,
-        (SwitchbackAttributePath path) {
-      final Attribute? attribute = _latestAttribute(path.rootKey, now);
-      return attribute != null ? path.resolveAttribute(attribute.value) : null;
-    }).at(now);
+        sources,
+        entry._switchbackClusterValues,
+        units,
+        (SwitchbackAttributePath path) => _readClusterPath(path, now)).at(now);
   }
 
   // The slot's serving resolution: reused when this slot already read it
@@ -984,21 +983,36 @@ class Context {
     return sources != null ? sources.first.unitType : entry.data.unitType;
   }
 
-  // The attribute the Collector records with an exposure at `now`
-  // (ContextAPI.extractAttributes): among attributes set at or before now
-  // whose trimmed name matches, the greatest setAt wins and a tie goes to the
-  // one set last. System attributes are not attributes set on the context, so
-  // a path never reads them.
-  Attribute? _latestAttribute(final String name, final int now) {
-    Attribute? selected;
+  // The value at [path] the Collector reads with an exposure at `now`
+  // (ContextAPI.extractAttributes): for each attribute name, the attribute
+  // set at or before now with the greatest setAt (a tie goes to the one set
+  // last); then names are trimmed, and when spellings trim to the same name
+  // the Collector keeps whichever its HashMap lists last. A path whose
+  // spellings give different values is [SwitchbackServing.conflicting].
+  // System attributes are not attributes set on the context, so a path never
+  // reads them.
+  dynamic _readClusterPath(final SwitchbackAttributePath path, final int now) {
+    final Map<String, Attribute> latest = {};
     for (final Attribute attribute in attributes_) {
-      if (attribute.setAt <= now &&
-          name == javaTrim(attribute.name) &&
-          (selected == null || attribute.setAt >= selected.setAt)) {
-        selected = attribute;
+      if (attribute.setAt <= now && javaTrim(attribute.name) == path.rootKey) {
+        final Attribute? previous = latest[attribute.name];
+        if (previous == null || attribute.setAt >= previous.setAt) {
+          latest[attribute.name] = attribute;
+        }
       }
     }
-    return selected;
+    if (latest.isEmpty) {
+      return null;
+    }
+    final Iterable<dynamic> values = latest.values
+        .map((attribute) => path.resolveAttribute(attribute.value));
+    final dynamic value = values.first;
+    final String? key = SwitchbackClusterKeys.normalize(value);
+    return values
+            .skip(1)
+            .every((other) => SwitchbackClusterKeys.normalize(other) == key)
+        ? value
+        : SwitchbackServing.conflicting;
   }
 
   // The seed of the switchback draw: (seedHi << 32) | (seedLo & 0xffffffff),

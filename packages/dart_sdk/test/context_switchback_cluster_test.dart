@@ -341,6 +341,31 @@ void main() {
     expect(context.peekTreatment('exp_sb'), expected('Lisboa', 0));
   });
 
+  // Two spellings of a cluster attribute that trim to the same name: the
+  // Collector picks one by its HashMap order, so it may read either value.
+  // Different values serve control and publish nothing; equal values (or a
+  // later value under the same spelling) still serve.
+  test('spellingsThatTrimToTheSameNameMustAgree', () async {
+    final conflicting =
+        await create(attributeSwitchback('city'), harness: Harness());
+    conflicting.setAttribute('city ', 'Lisboa');
+    conflicting.setAttribute('city', 'Faro');
+    expect(conflicting.getTreatment('exp_sb'), 0);
+    expect(conflicting.getPendingCount(), 0);
+
+    final agreeing =
+        await create(attributeSwitchback('city'), harness: Harness());
+    agreeing.setAttribute('city ', 'Faro');
+    agreeing.setAttribute('city', 'Faro');
+    expect(agreeing.peekTreatment('exp_sb'), expected('Faro', 0));
+
+    final replaced =
+        await create(attributeSwitchback('city'), harness: Harness());
+    replaced.setAttribute('city', 'Lisboa');
+    replaced.setAttribute('city', 'Faro');
+    expect(replaced.peekTreatment('exp_sb'), expected('Faro', 0));
+  });
+
   // Within a period the cluster key is fixed at first resolution; the next
   // period reads the attribute again.
   test('setAttributeMidPeriodDoesNotReassignWithinThePeriod', () async {

@@ -94,6 +94,11 @@ class SwitchbackServing {
   static const SwitchbackServing _absent =
       SwitchbackServing._(SwitchbackStatus.absent, null, null);
 
+  // Returned by a read whose attribute has spellings that trim to the same
+  // name but give different values: which one the Collector reads depends on
+  // its HashMap order, so the cluster is treated like two units disagreeing.
+  static const Object conflicting = Object();
+
   // [sources] in declared order, for a readable cluster map. The declared
   // source order alone decides which unit serves: the source loop is the
   // outer one.
@@ -112,8 +117,12 @@ class SwitchbackServing {
           continue;
         }
         first ??= unit;
-        final String? value =
-            SwitchbackClusterKeys.normalize(read(source.path));
+        final dynamic raw = read(source.path);
+        if (identical(raw, conflicting)) {
+          disagreement = true;
+          continue;
+        }
+        final String? value = SwitchbackClusterKeys.normalize(raw);
         if (value == null) {
           continue;
         }
