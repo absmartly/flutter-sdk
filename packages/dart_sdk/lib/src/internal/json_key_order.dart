@@ -5,13 +5,11 @@ import 'context_counters.dart';
 // enumerate integer-like keys (a unit type named "2") before the others, so
 // the decoded map loses the declared order the serving unit depends on.
 
-// The path from the payload root to a value: map keys and list indices.
-typedef JsonPath = List<Object>;
-
 class ClusterKeyOrder {
-  const ClusterKeyOrder(this.path, this.keys);
+  const ClusterKeyOrder(this.experiment, this.keys);
 
-  final JsonPath path;
+  // The index of the experiment in the root "experiments" array.
+  final int experiment;
   final List<String> keys;
 }
 
@@ -27,7 +25,10 @@ List<ClusterKeyOrder>? switchbackClusterKeyOrders(final String json) {
   final _Scanner scanner = _Scanner(json);
   try {
     scanner.value();
-    return scanner.found;
+    return [
+      for (final _Found found in scanner.found)
+        ClusterKeyOrder(found.experiment, found.keys.toList())
+    ];
   } catch (_) {
     return null;
   }
@@ -61,25 +62,22 @@ bool _isArrayIndex(final Object? key) {
   return _integerLike.hasMatch(text) && int.parse(text) <= 4294967294;
 }
 
-// Re-keys each "switchbackClusters" map of [decoded] at a recorded path in
-// that path's wire order. A path that does not lead to a map with exactly
-// the recorded keys is left as decoded.
+// Re-keys the "switchbackClusters" map of each recorded experiment of
+// [decoded] in its wire order. A map that does not have exactly the recorded
+// keys is left as decoded.
 void withSwitchbackClusterKeyOrder(
     final dynamic decoded, final List<ClusterKeyOrder> orders) {
+  final dynamic experiments = decoded is Map ? decoded['experiments'] : null;
+  if (experiments is! List) {
+    return;
+  }
   for (final ClusterKeyOrder entry in orders) {
-    final JsonPath path = entry.path;
     final List<String> order = entry.keys;
-    dynamic node = decoded;
-    for (final Object step in path) {
-      if (step is String && node is Map) {
-        node = node[step];
-      } else if (step is int && node is List && step < node.length) {
-        node = node[step];
-      } else {
-        node = null;
-        break;
-      }
-    }
+    final dynamic experiment = entry.experiment < experiments.length
+        ? experiments[entry.experiment]
+        : null;
+    final dynamic node =
+        experiment is Map ? experiment['switchbackClusters'] : null;
     if (node is! Map ||
         node.length != order.length ||
         !order.every(node.containsKey)) {
@@ -98,7 +96,7 @@ class _Scanner {
 
   final String json;
   int i = 0;
-  final List<ClusterKeyOrder> found = [];
+  final List<_Found> found = [];
 
   Never fail() => throw const FormatException();
 
@@ -237,16 +235,13 @@ class _Scanner {
           expect(0x3a);
           step = key;
           if (frame.clusterKeys != null) {
-            if (!frame.clusterKeys!.contains(key)) {
-              frame.clusterKeys!.add(key);
-            }
+            frame.clusterKeys!.add(key);
           } else if (key == 'switchbackClusters' &&
               _isRootExperiment(frame) &&
               peek(0x7b)) {
             ++i;
-            final _Frame clusters = _Frame(frame, key, true)..clusterKeys = [];
-            found.add(ClusterKeyOrder(
-                ['experiments', frame.step!, key], clusters.clusterKeys!));
+            final _Frame clusters = _Frame(frame, key, true)..clusterKeys = {};
+            found.add(_Found(frame.step! as int, clusters.clusterKeys!));
             stack.add(clusters);
             opened = clusters;
             continue;
@@ -283,5 +278,13 @@ class _Frame {
   final Object? step;
   final bool isObject;
   int index = 0;
-  List<String>? clusterKeys;
+  // Insertion ordered, so a repeated key keeps its first position.
+  Set<String>? clusterKeys;
+}
+
+class _Found {
+  _Found(this.experiment, this.keys);
+
+  final int experiment;
+  final Set<String> keys;
 }

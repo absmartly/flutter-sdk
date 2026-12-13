@@ -37,7 +37,6 @@ void main() {
     ]);
   });
 
-  // Every experiment is checked, not only the first.
   test('a later experiment with an integer-like key keeps its order', () {
     final payload = '{"experiments":['
         '${experiment(1, '{"store_id":"city"}')},'
@@ -76,11 +75,8 @@ void main() {
                 '"b":[{"switchbackClusters":{}}],"experiments":['
                 '{"switchbackClusters":{"z":"q","10":{"switchbackClusters":'
                 '{"2":"p"}}}},{"x":1},{"switchbackClusters":{}}]}')!
-            .map((o) => '${o.path} ${o.keys}'),
-        [
-          '[experiments, 0, switchbackClusters] [z, 10]',
-          '[experiments, 2, switchbackClusters] []'
-        ]);
+            .map((o) => '${o.experiment} ${o.keys}'),
+        ['0 [z, 10]', '2 []']);
     expect(switchbackClusterKeyOrders('{"e":[]}'), isEmpty);
     expect(
         switchbackClusterKeyOrders('[{"experiments":[{"switchbackClusters":'
@@ -114,15 +110,18 @@ void main() {
     }
   });
 
-  test('a path that does not match keeps the decoded order', () {
+  test('a map without the recorded keys keeps the decoded order', () {
+    final clusters = {'a': 1};
     final decoded = {
-      'switchbackClusters': {'a': 1}
+      'experiments': [
+        {'switchbackClusters': clusters}
+      ]
     };
     withSwitchbackClusterKeyOrder(decoded, [
-      const ClusterKeyOrder(['switchbackClusters'], ['b']),
-      const ClusterKeyOrder(['missing', 0], ['a']),
+      const ClusterKeyOrder(0, ['b']),
+      const ClusterKeyOrder(3, ['a']),
     ]);
-    expect(decoded['switchbackClusters']!.keys, ['a']);
+    expect(clusters.keys, ['a']);
   });
 
   // A repeated key keeps its first position, as JavaScript and Dart maps do.
@@ -144,7 +143,6 @@ void main() {
       '{"experiments":[${experiment(1, '{"store_id":"caf\\u00e9"}')}]}',
       '{"experiments":[${experiment(1, '{"b":"x","a":"y","02":"z"}')}]}',
       '{"experiments":[${experiment(1, '{"b":"x","4294967295":"y","-1":"z"}')}]}',
-      // A cluster map outside an experiment is not read.
       '{"experiments":[],"x":{"switchbackClusters":{"a":"b","2":"c"}}}',
     ]) {
       ContextCounters.reset();

@@ -638,9 +638,7 @@ class Context {
             if (pendingCount_ == 0 && _inFlightFlushes.isEmpty) {
               return null;
             }
-            return Future.wait(List.of(_inFlightFlushes)
-                    .map((batch) => batch.then((_) {}, onError: (_) {})))
-                .then((_) => drain());
+            return _batchesSettled().then((_) => drain());
           });
 
       drain().then((_) {
@@ -701,9 +699,7 @@ class Context {
       return _flushBatch();
     }
     if (_inFlightFlushes.isNotEmpty) {
-      return Future.wait(List.of(_inFlightFlushes)
-              .map((future) => future.then((_) {}, onError: (_) {})))
-          .then((_) => _flush(followNested));
+      return _batchesSettled().then((_) => _flush(followNested));
     }
     final int nestedSends = _nestedSends;
     final int nestedFailures = _nestedFailures;
@@ -714,13 +710,15 @@ class Context {
       if (followNested) {
         return _flush(false);
       }
-      return Future.wait(List.of(_inFlightFlushes)
-              .map((future) => future.then((_) {}, onError: (_) {})))
-          .then((_) => _nestedFailures != nestedFailures
-              ? Future<void>.error(_nestedError!)
-              : null);
+      return _batchesSettled().then((_) => _nestedFailures != nestedFailures
+          ? Future<void>.error(_nestedError!)
+          : null);
     });
   }
+
+  // Completes when every batch out now has settled, delivered or not.
+  Future<void> _batchesSettled() => Future.wait(List.of(_inFlightFlushes)
+      .map((batch) => batch.then((_) {}, onError: (_) {})));
 
   Future<void> _flushBatch() {
     if (pendingCount_ == 0) {
@@ -1629,6 +1627,10 @@ class Context {
 
   bool _isAssignmentCurrent(final Assignment assignment, final int? custom,
       final int? override, final ExperimentVariables? experiment) {
+    if (!assignment._switchback &&
+        (experiment == null || !experiment._switchback)) {
+      return _isUnitAssignmentCurrent(assignment, custom, override, experiment);
+    }
     if (override != null) {
       // The switchback identity is revalidated too, so a grid change
       // re-resolves an overridden slot like any other.
@@ -2023,8 +2025,6 @@ class Context {
   Completer<void>? closingFuture_;
   Completer<void>? refreshFuture_;
   final Set<Future<void>> _inFlightFlushes = <Future<void>>{};
-  // While exposedTreatmentWithVariables reads through getTreatment: the
-  // experiment it reads and the assignments getTreatment resolved for it.
   String? _capturingName;
   List<Assignment> _capturedTreatments = const [];
   // How many event loggers are running, and how many were when the capture
