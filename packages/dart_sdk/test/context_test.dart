@@ -2064,6 +2064,20 @@ void main() {
               (e) => e.toString() == 'Exception: Unit padded already set.')));
     });
 
+    // UIDs are trimmed as Java's String.trim() does: characters up to U+0020
+    // only, so a no-break space is part of the UID, as in Java.
+    test('uidsAreTrimmedAsJavaTrimsThem', () async {
+      final Context context = createReadyContext();
+      await context.waitUntilReady();
+      context.setUnit('control', '\t abc\u0000\u001f ');
+      expect(context.getUnit('control'), 'abc');
+      context.setUnit('nbsp', '\u00a0abc\u00a0');
+      expect(context.getUnit('nbsp'), '\u00a0abc\u00a0');
+      context.setUnit('em', '\u2003abc\u0085');
+      expect(context.getUnit('em'), '\u2003abc\u0085');
+      expect(() => context.setUnit('blank', '\u0000 \t'), throwsException);
+    });
+
     test('acceptedStringRepeatTrimsWithoutReplacingACachedHash', () async {
       for (final cacheFirst in [false, true]) {
         when(eventHandler.publish(any, any))

@@ -14,6 +14,7 @@ import 'context_event_logger.dart';
 import 'internal/context_counters.dart';
 import 'internal/unit_values.dart';
 import 'internal/hashing/hashing.dart';
+import 'internal/java_trim.dart';
 import 'internal/switchback_assigner.dart';
 import 'internal/switchback_attribute_path.dart';
 import 'internal/switchback_serving.dart';
@@ -217,7 +218,7 @@ class Context {
       throw Exception("Unit $unitType already set.");
     }
 
-    final Object value = uid is String ? uid.trim() : uid;
+    final Object value = uid is String ? javaTrim(uid) : uid;
 
     if (value is String && value.isEmpty) {
       throw Exception("Unit $unitType UID must not be blank.");
@@ -996,7 +997,7 @@ class Context {
     Attribute? selected;
     for (final Attribute attribute in attributes_) {
       if (attribute.setAt <= now &&
-          name == attribute.name.trim() &&
+          name == javaTrim(attribute.name) &&
           (selected == null || attribute.setAt >= selected.setAt)) {
         selected = attribute;
       }

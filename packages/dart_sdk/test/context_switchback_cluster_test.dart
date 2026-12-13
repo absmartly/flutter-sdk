@@ -323,6 +323,24 @@ void main() {
     expect(system.getPendingCount(), 0);
   });
 
+  // Names are trimmed as Java's String.trim() does, as the Collector compares
+  // them: only characters up to U+0020. A name padded with no-break spaces
+  // (or another Unicode space) is a different name there, so it is no
+  // cluster source here either.
+  test('attributeNamesAreTrimmedAsTheCollectorTrimsThem', () async {
+    for (final name in ['\u00a0city\u00a0', '\u2003city', 'city\u0085']) {
+      final context =
+          await create(attributeSwitchback('city'), harness: Harness());
+      context.setAttribute(name, 'Lisboa');
+      expect(context.getTreatment('exp_sb'), 0, reason: name);
+      expect(context.getPendingCount(), 0, reason: name);
+    }
+    final context =
+        await create(attributeSwitchback('city'), harness: Harness());
+    context.setAttribute('\t\n city\u0000\u001f', 'Lisboa');
+    expect(context.peekTreatment('exp_sb'), expected('Lisboa', 0));
+  });
+
   // Within a period the cluster key is fixed at first resolution; the next
   // period reads the attribute again.
   test('setAttributeMidPeriodDoesNotReassignWithinThePeriod', () async {
