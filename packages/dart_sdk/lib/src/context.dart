@@ -1398,6 +1398,11 @@ class Context {
 
   Assignment getAssignment(final String experimentName) {
     ContextCounters.assignmentLookups++;
+    // A variable lookup's clock reading, taken before anything else, so a
+    // read nested in this one (from a getExperiment override or an event
+    // hook) reads the clock itself.
+    final int? now = _lookupNow;
+    _lookupNow = null;
     // A unit experiment's cached slot is checked as it was before
     // switchbacks, so a payload without switchbacks costs nothing extra per
     // read. A unit slot never belongs to a switchback epoch.
@@ -1416,10 +1421,6 @@ class Context {
         rejected = cached;
       }
     }
-    // Taken once: a read nested in this one (by an event hook) reads the
-    // clock itself.
-    final int? now = _lookupNow;
-    _lookupNow = null;
     return _getAssignment(experimentName, experiment, now, rejected: rejected);
   }
 
