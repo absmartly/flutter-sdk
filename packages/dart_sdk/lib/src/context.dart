@@ -866,42 +866,13 @@ class Context {
     if (!assignment._switchback) {
       return true;
     }
-    return _sameSwitchbackGrid(
-        entry,
-        assignment._switchbackClusters,
-        assignment._switchbackClusterValues,
-        assignment._switchbackStartAt,
-        assignment._switchbackPeriodMs,
-        assignment._switchbackDesignType);
-  }
-
-  // The inputs to the period grid and the cluster key.
-  static bool _sameSwitchbackGrid(
-      final ExperimentVariables entry,
-      final Map<String, String?>? clusters,
-      final List<String>? clusterValues,
-      final int? startAt,
-      final int? periodMs,
-      final String? designType) {
-    return Experiment.switchbackClustersEqual(
-            entry._switchbackClusters, clusters) &&
-        const ListEquality()
-            .equals(entry._switchbackClusterValues, clusterValues) &&
-        entry._switchbackStartAt == startAt &&
-        entry._switchbackPeriodMs == periodMs &&
-        entry._switchbackDesignType == designType;
+    return entry._grid!.sameAs(assignment._grid!);
   }
 
   static void _pinSwitchbackConfig(
       final Assignment assignment, final ExperimentVariables entry) {
     assignment._switchback = entry._switchback;
-    if (entry._switchback) {
-      assignment._switchbackClusters = entry._switchbackClusters;
-      assignment._switchbackClusterValues = entry._switchbackClusterValues;
-      assignment._switchbackStartAt = entry._switchbackStartAt;
-      assignment._switchbackPeriodMs = entry._switchbackPeriodMs;
-      assignment._switchbackDesignType = entry._switchbackDesignType;
-    }
+    assignment._grid = entry._grid;
   }
 
   // Whether the Collector's Registry can serve this switchback's schedule: a
@@ -909,8 +880,8 @@ class Context {
   // served, never rounded), a period > 0 and at least two arms. An unservable
   // schedule only replaces the draw: assignment rules and full-on still apply.
   static bool _switchbackScheduleServable(final ExperimentVariables entry) {
-    final int? startAt = entry._switchbackStartAt;
-    final int? periodMs = entry._switchbackPeriodMs;
+    final int? startAt = entry._grid!.startAt;
+    final int? periodMs = entry._grid!.periodMs;
     if (startAt == null ||
         startAt < 0 ||
         startAt >= _switchbackMaxAnchorMs ||
@@ -934,11 +905,11 @@ class Context {
     if (!entry._switchbackServable || entry._switchbackSources == null) {
       return null;
     }
-    final int startAt = entry._switchbackStartAt!;
+    final int startAt = entry._grid!.startAt!;
     if (now < startAt) {
       return null;
     }
-    return (now - startAt) ~/ entry._switchbackPeriodMs!;
+    return (now - startAt) ~/ entry._grid!.periodMs!;
   }
 
   // Port of the Collector's ContextAPI.switchbackServing at `now` (see
@@ -958,10 +929,7 @@ class Context {
     if (sources == null) {
       return SwitchbackServing.legacy(entry.data.unitType, units);
     }
-    return SwitchbackServing.resolve(
-        sources,
-        entry._switchbackClusterValues,
-        units,
+    return SwitchbackServing.resolve(sources, entry._grid!.clusterValues, units,
         (SwitchbackAttributePath path) => _readClusterPath(path, now)).at(now);
   }
 
@@ -1033,18 +1001,14 @@ class Context {
     if (previous == null || !previous._switchback) {
       return false;
     }
-    return previous._switchbackId == installed._switchbackId &&
-        previous._switchbackIteration == installed._switchbackIteration &&
-        _sameSwitchbackGrid(
-            previous,
-            installed._switchbackClusters,
-            installed._switchbackClusterValues,
-            installed._switchbackStartAt,
-            installed._switchbackPeriodMs,
-            installed._switchbackDesignType) &&
+    final _SwitchbackGrid a = previous._grid!;
+    final _SwitchbackGrid b = installed._grid!;
+    return a.id == b.id &&
+        a.iteration == b.iteration &&
+        a.sameAs(b) &&
         ((previous._switchbackSources != null &&
                 installed._switchbackSources != null) ||
-            previous._switchbackUnitType == installed._switchbackUnitType);
+            a.unitType == b.unitType);
   }
 
   // An epoch is stale once the installed definition is absent, not
@@ -1857,21 +1821,10 @@ class Context {
       experimentVariables.data = experiment;
       if (experiment.randomizationType == _randomizationSwitchback) {
         experimentVariables._switchback = true;
-        final Map<String, String?>? clusters = experiment.switchbackClusters;
-        final List<String>? clusterValues = experiment.switchbackClusterValues;
-        experimentVariables._switchbackClusters =
-            clusters == null ? null : Map.unmodifiable(clusters);
-        experimentVariables._switchbackClusterValues =
-            clusterValues == null ? null : List.unmodifiable(clusterValues);
-        experimentVariables._switchbackId = experiment.id;
-        experimentVariables._switchbackIteration = experiment.iteration;
-        experimentVariables._switchbackUnitType = experiment.unitType;
-        experimentVariables._switchbackStartAt = experiment.switchbackStartAt;
-        experimentVariables._switchbackPeriodMs = experiment.switchbackPeriodMs;
-        experimentVariables._switchbackDesignType =
-            experiment.switchbackDesignType;
+        final _SwitchbackGrid grid = _SwitchbackGrid(experiment);
+        experimentVariables._grid = grid;
         experimentVariables._switchbackSources =
-            SwitchbackServing.sources(experimentVariables._switchbackClusters);
+            SwitchbackServing.sources(grid.clusters);
         experimentVariables._switchbackServable =
             _switchbackScheduleServable(experimentVariables);
       } else if (holdoutsById.isNotEmpty) {
@@ -2222,22 +2175,54 @@ class ExperimentVariables {
   // parsed path. Null when the map is missing, empty or unreadable: the
   // legacy path.
   List<SwitchbackSource>? _switchbackSources;
-  // The switchback identity as installed (id, iteration, unitType, cluster
-  // map, value allow-list, start, period and design), copied from the
-  // Experiment, so a caller editing that object afterwards neither changes
-  // what is served nor hides the change from the next install.
-  int _switchbackId = 0;
-  int _switchbackIteration = 0;
-  String? _switchbackUnitType;
-  Map<String, String?>? _switchbackClusters;
-  List<String>? _switchbackClusterValues;
-  int? _switchbackStartAt;
-  int? _switchbackPeriodMs;
-  String? _switchbackDesignType;
+  // Set for a switchback when installed.
+  _SwitchbackGrid? _grid;
   bool _switchbackServable = false;
   // Carried over from the previous install while the switchback identity is
   // unchanged, otherwise a fresh value.
   int _switchbackGeneration = 0;
+}
+
+// A switchback's identity as installed, copied from its Experiment so an
+// app editing that object afterwards neither changes what is served nor
+// hides the change from the next install. Shared, immutable, by the
+// installed entry and the assignments resolved under it.
+class _SwitchbackGrid {
+  _SwitchbackGrid(final Experiment experiment)
+      : id = experiment.id,
+        iteration = experiment.iteration,
+        unitType = experiment.unitType,
+        clusters = _copyClusters(experiment.switchbackClusters),
+        clusterValues = _copyValues(experiment.switchbackClusterValues),
+        startAt = experiment.switchbackStartAt,
+        periodMs = experiment.switchbackPeriodMs,
+        designType = experiment.switchbackDesignType;
+
+  final int id;
+  final int iteration;
+  final String? unitType;
+  final Map<String, String?>? clusters;
+  final List<String>? clusterValues;
+  final int? startAt;
+  final int? periodMs;
+  final String? designType;
+
+  // The inputs to the period grid and the cluster key, the cluster map in
+  // its declared order.
+  bool sameAs(final _SwitchbackGrid other) =>
+      identical(this, other) ||
+      (Experiment.switchbackClustersEqual(clusters, other.clusters) &&
+          const ListEquality().equals(clusterValues, other.clusterValues) &&
+          startAt == other.startAt &&
+          periodMs == other.periodMs &&
+          designType == other.designType);
+
+  static Map<String, String?>? _copyClusters(
+          final Map<String, String?>? value) =>
+      value == null ? null : Map.unmodifiable(value);
+
+  static List<String>? _copyValues(final List<String>? value) =>
+      value == null ? null : List.unmodifiable(value);
 }
 
 // Lifecycle of one switchback experiment's cache slots: the bare-name slot
@@ -2281,14 +2266,9 @@ class Assignment {
   bool _hasVariables = false;
   bool exposed = false;
   int _attrsSeq = 0;
-  // Switchback grid this assignment was resolved under; compared by
-  // _switchbackConfigMatches.
+  // The installed switchback grid this assignment was resolved under.
   bool _switchback = false;
-  Map<String, String?>? _switchbackClusters;
-  List<String>? _switchbackClusterValues;
-  int? _switchbackStartAt;
-  int? _switchbackPeriodMs;
-  String? _switchbackDesignType;
+  _SwitchbackGrid? _grid;
   // The serving resolution read for this slot (cluster key and serving
   // unit); read once per slot.
   SwitchbackServing? _switchbackServing;
