@@ -21,6 +21,7 @@ import 'package:absmartly_dart/src/json/context_holdout.dart';
 import 'package:absmartly_dart/src/json/experiment.dart';
 import 'package:absmartly_dart/src/json/experiment_variant.dart';
 import 'package:absmartly_dart/src/json/exposure.dart';
+import 'package:absmartly_dart/src/json/publish_event.dart';
 import 'package:test/test.dart';
 
 import 'legacy_models.dart';
@@ -2281,6 +2282,51 @@ void main() {
     expect(hooked.peekVariableValue('sb.arm', -1), expected2Arms[0]);
   });
 
+  // Between its own reads, an override calls an SDK method that reaches
+  // user code (a getExperiment or setOverride override, setTimeout, or the
+  // publisher), which reads another arm 1 under other variables. Such a read
+  // is nested in that call and never supplies the returned treatment's
+  // variables.
+  for (final call in [
+    'getAssignment',
+    'getVariableAssignment',
+    'setOverrides',
+    'track',
+    'publish',
+  ]) {
+    test('aReadReachedThrough${call}NeverSuppliesTheVariables', () async {
+      late _HookingContext hooked;
+      void Function(Context)? onPublish;
+      final publisher = _CallbackPublisher((ctx) => onPublish?.call(ctx));
+      await h.create(dataOf([sb(2, hour)]),
+          subclass: (clock, config, data, provider, _, logger) => hooked =
+              _HookingContext(clock, config, data, provider, publisher, logger,
+                  hookIn: call, thenCall: call));
+      h.clock.now = anchor + hour + 10;
+      expect(expected2Arms[1], 1);
+      var fired = false;
+      void readAnotherArm1(Context ctx) {
+        if (fired || !hooked.calling) {
+          return;
+        }
+        fired = true;
+        final reconfigured = sb(2, hour)..iteration = 2;
+        reconfigured.variants[1] =
+            ExperimentVariant(name: 'B', config: '{"sb.arm":99}');
+        ctx.setData(dataOf([reconfigured]));
+        ctx.setCustomAssignment('exp_sb', 1);
+        expect(ctx.getTreatment('exp_sb'), 1);
+      }
+
+      hooked.onLookup = readAnotherArm1;
+      onPublish = readAnotherArm1;
+      final treatment = exposedTreatmentWithVariables(hooked, 'exp_sb');
+      expect(fired, isTrue);
+      expect(treatment.key, 1);
+      expect(treatment.value, {'sb.arm': 1});
+    });
+  }
+
   // A subclass that overrides getAssignment decides variable reads too, for
   // a switchback as for a unit experiment.
   for (final switchback in [false, true]) {
@@ -2431,7 +2477,8 @@ class _HookingContext extends Context {
       ContextPublisher publisher,
       ContextEventLogger logger,
       {this.hookIn,
-      this.thenPeek})
+      this.thenPeek,
+      this.thenCall})
       : super(
             clock,
             config,
@@ -2448,6 +2495,9 @@ class _HookingContext extends Context {
   // After its first read, getTreatment peeks with this ('peekTreatment' or
   // 'peekVariableValue') instead of reading a second time.
   final String? thenPeek;
+  // After its first read, getTreatment calls this SDK method instead.
+  final String? thenCall;
+  bool calling = false;
   void Function(Context context)? onLookup;
   bool secondRead = false;
   bool peeking = false;
@@ -2462,6 +2512,32 @@ class _HookingContext extends Context {
     _reading = true;
     try {
       final int first = super.getTreatment(experimentName);
+      if (thenCall != null) {
+        calling = true;
+        try {
+          switch (thenCall) {
+            case 'getAssignment':
+              getAssignment(experimentName);
+              break;
+            case 'getVariableAssignment':
+              getVariableAssignment('sb.arm');
+              break;
+            case 'setOverrides':
+              setOverrides({'unrelated': 0});
+              break;
+            case 'track':
+              track('goal', null);
+              break;
+            case 'publish':
+              track('goal', null);
+              publish();
+              break;
+          }
+        } finally {
+          calling = false;
+        }
+        return first;
+      }
       if (thenPeek != null) {
         peeking = true;
         try {
@@ -2489,6 +2565,22 @@ class _HookingContext extends Context {
   }
 
   @override
+  void setOverride(String experimentName, int variant) {
+    if (hookIn == 'setOverrides') {
+      onLookup?.call(this);
+    }
+    super.setOverride(experimentName, variant);
+  }
+
+  @override
+  void setTimeout() {
+    if (hookIn == 'track') {
+      onLookup?.call(this);
+    }
+    super.setTimeout();
+  }
+
+  @override
   void checkReady(bool expectNotClosed) {
     if (hookIn == 'checkReady') {
       onLookup?.call(this);
@@ -2498,7 +2590,9 @@ class _HookingContext extends Context {
 
   @override
   ExperimentVariables? getExperiment(String experimentName) {
-    if (hookIn == 'getExperiment') {
+    if (hookIn == 'getExperiment' ||
+        hookIn == 'getAssignment' && calling ||
+        hookIn == 'getVariableAssignment') {
       onLookup?.call(this);
     }
     return super.getExperiment(experimentName);
@@ -2506,7 +2600,7 @@ class _HookingContext extends Context {
 
   @override
   Assignment getAssignment(String experimentName) {
-    if (hookIn == 'getAssignment') {
+    if (hookIn == 'getAssignment' && !calling) {
       onLookup?.call(this);
     }
     return super.getAssignment(experimentName);
@@ -2516,5 +2610,18 @@ class _HookingContext extends Context {
   void logEvent(EventType event, dynamic data) {
     beforeSuper?.call(this, event, data);
     super.logEvent(event, data);
+  }
+}
+
+// Runs [onPublish] inside every publish, then delivers it.
+class _CallbackPublisher implements ContextPublisher {
+  _CallbackPublisher(this.onPublish);
+
+  final void Function(Context context) onPublish;
+
+  @override
+  Completer<void> publish(Context context, PublishEvent event) {
+    onPublish(context);
+    return Completer<void>()..complete();
   }
 }

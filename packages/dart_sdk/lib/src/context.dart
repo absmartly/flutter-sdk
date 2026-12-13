@@ -146,7 +146,14 @@ class Context {
 
   Future<Context> waitUntilReady() async {
     final Completer<void>? ready = readyFuture_;
-    if (isReady() || ready == null) {
+    ++_hookDepth;
+    final bool readyNow;
+    try {
+      readyNow = isReady();
+    } finally {
+      --_hookDepth;
+    }
+    if (readyNow || ready == null) {
       return Future.value(this);
     }
 
@@ -156,16 +163,26 @@ class Context {
   }
 
   List<String> getExperiments() {
-    _nested(() => checkReady(true));
+    ++_hookDepth;
+    try {
+      checkReady(true);
 
-    return List.generate(
-        data_!.experiments.length, (index) => data_!.experiments[index].name);
+      return List.generate(
+          data_!.experiments.length, (index) => data_!.experiments[index].name);
+    } finally {
+      --_hookDepth;
+    }
   }
 
   ContextData getData() {
-    _nested(() => checkReady(true));
+    ++_hookDepth;
+    try {
+      checkReady(true);
 
-    return data_!;
+      return data_!;
+    } finally {
+      --_hookDepth;
+    }
   }
 
   void setOverride(final String experimentName, final int variant) {
@@ -177,15 +194,25 @@ class Context {
   }
 
   void setOverrides(Map<String, int> overrides) {
-    for (final entry in overrides.entries) {
-      setOverride(entry.key, entry.value);
+    ++_hookDepth;
+    try {
+      for (final entry in overrides.entries) {
+        setOverride(entry.key, entry.value);
+      }
+    } finally {
+      --_hookDepth;
     }
   }
 
   void setCustomAssignment(String experimentName, int variant) {
-    _nested(checkNotClosed);
+    ++_hookDepth;
+    try {
+      checkNotClosed();
 
-    cassignments_[experimentName] = variant;
+      cassignments_[experimentName] = variant;
+    } finally {
+      --_hookDepth;
+    }
   }
 
   int? getCustomAssignment(String experimentName) {
@@ -193,8 +220,13 @@ class Context {
   }
 
   void setCustomAssignments(Map<String, int> customAssignments) {
-    for (final entry in customAssignments.entries) {
-      setCustomAssignment(entry.key, entry.value);
+    ++_hookDepth;
+    try {
+      for (final entry in customAssignments.entries) {
+        setCustomAssignment(entry.key, entry.value);
+      }
+    } finally {
+      --_hookDepth;
     }
   }
 
@@ -207,27 +239,32 @@ class Context {
   /// Sets the UID of [unitType]. [uid] is a [String] or a [num]; a number
   /// keeps its type for hashing (JS context.ts unit()).
   void setUnit(final String unitType, covariant final Object uid) {
-    _nested(checkNotClosed);
+    ++_hookDepth;
+    try {
+      checkNotClosed();
 
-    if (uid is! String && uid is! num) {
-      throw Exception("Unit '$unitType' must be a string or a number.");
+      if (uid is! String && uid is! num) {
+        throw Exception("Unit '$unitType' must be a string or a number.");
+      }
+      final Object? previous = _unitValue(unitType);
+      // Compared with the UID as passed, before trimming, as in 2.1.
+      if ((previous != null) && !(previous == uid)) {
+        throw Exception("Unit $unitType already set.");
+      }
+
+      final Object value = uid is String ? javaTrim(uid) : uid;
+
+      if (value is String && value.isEmpty) {
+        throw Exception("Unit $unitType UID must not be blank.");
+      }
+
+      // Mixed numeric equality can hide a rounded identity change.
+      _setUnitValue(unitType, previous is num ? previous : value);
+
+      _invalidateAssignmentsPinnedWithMissingUnit(unitType);
+    } finally {
+      --_hookDepth;
     }
-    final Object? previous = _unitValue(unitType);
-    // Compared with the UID as passed, before trimming, as in 2.1.
-    if ((previous != null) && !(previous == uid)) {
-      throw Exception("Unit $unitType already set.");
-    }
-
-    final Object value = uid is String ? javaTrim(uid) : uid;
-
-    if (value is String && value.isEmpty) {
-      throw Exception("Unit $unitType UID must not be blank.");
-    }
-
-    // Mixed numeric equality can hide a rounded identity change.
-    _setUnitValue(unitType, previous is num ? previous : value);
-
-    _invalidateAssignmentsPinnedWithMissingUnit(unitType);
   }
 
   // A split rule resolved without its unit gave the experiment's no-unit
@@ -262,8 +299,13 @@ class Context {
       setUnitValue(units_, unitType, uid);
 
   void setUnits(Map<String, String> units) {
-    for (final entry in units.entries) {
-      setUnit(entry.key, entry.value);
+    ++_hookDepth;
+    try {
+      for (final entry in units.entries) {
+        setUnit(entry.key, entry.value);
+      }
+    } finally {
+      --_hookDepth;
     }
   }
 
@@ -279,11 +321,16 @@ class Context {
   }
 
   void setAttribute(String name, dynamic value) {
-    _nested(checkNotClosed);
+    ++_hookDepth;
+    try {
+      checkNotClosed();
 
-    attributes_
-        .add(Attribute(name: name, value: value, setAt: clock_.millis()));
-    _attrsSeq++;
+      attributes_
+          .add(Attribute(name: name, value: value, setAt: clock_.millis()));
+      _attrsSeq++;
+    } finally {
+      --_hookDepth;
+    }
   }
 
   Map<String, dynamic> getAttributes() {
@@ -296,8 +343,13 @@ class Context {
   }
 
   void setAttributes(final Map<String, dynamic> attributes) {
-    for (final entry in attributes.entries) {
-      setAttribute(entry.key, entry.value);
+    ++_hookDepth;
+    try {
+      for (final entry in attributes.entries) {
+        setAttribute(entry.key, entry.value);
+      }
+    } finally {
+      --_hookDepth;
     }
   }
 
@@ -325,18 +377,6 @@ class Context {
     }
 
     return assignment.variant;
-  }
-
-  // Runs [read] as a read nested in any exposedTreatmentWithVariables in
-  // progress: a getTreatment it makes, directly or from an overridden
-  // method, never supplies that call's variables.
-  T _nested<T>(final T Function() read) {
-    ++_hookDepth;
-    try {
-      return read();
-    } finally {
-      --_hookDepth;
-    }
   }
 
   void _triggerExposures(final Assignment assignment) {
@@ -446,97 +486,130 @@ class Context {
     }
   }
 
-  int peekTreatment(final String experimentName) => _nested(() {
-        checkReady(true);
+  int peekTreatment(final String experimentName) {
+    ++_hookDepth;
+    try {
+      checkReady(true);
 
-        return getAssignment(experimentName).variant;
-      });
+      return getAssignment(experimentName).variant;
+    } finally {
+      --_hookDepth;
+    }
+  }
 
   Map<String, List<String>> getVariableKeys() {
-    _nested(() => checkReady(true));
+    ++_hookDepth;
+    try {
+      checkReady(true);
 
-    final Map<String, List<String>> variableKeys = <String, List<String>>{};
+      final Map<String, List<String>> variableKeys = <String, List<String>>{};
 
-    indexVariables_.forEach((key, value) {
-      final List<ExperimentVariables> keyExperimentVariables = value;
-      final List<String> values = List.generate(keyExperimentVariables.length,
-          (index) => keyExperimentVariables[index].data.name);
-      variableKeys[key] = values;
-    });
-    return variableKeys;
+      indexVariables_.forEach((key, value) {
+        final List<ExperimentVariables> keyExperimentVariables = value;
+        final List<String> values = List.generate(keyExperimentVariables.length,
+            (index) => keyExperimentVariables[index].data.name);
+        variableKeys[key] = values;
+      });
+      return variableKeys;
+    } finally {
+      --_hookDepth;
+    }
   }
 
-  dynamic getVariableValue(final String key, final dynamic defaultValue) =>
-      _nested(() => _getVariableValue(key, defaultValue));
+  dynamic getVariableValue(final String key, final dynamic defaultValue) {
+    ++_hookDepth;
+    try {
+      checkReady(true);
 
-  dynamic _getVariableValue(final String key, final dynamic defaultValue) {
-    checkReady(true);
-
-    if (_isHoldoutKey(key)) {
-      return _resolveVariableValue(key, defaultValue, false);
-    }
-    final Assignment? assignment = getVariableAssignment(key);
-    if (assignment != null) {
-      // Queue exposure when assignment exists, regardless of whether key is in variables
-      // This matches JavaScript SDK behavior - exposure is logged even when user
-      // is not in traffic (eligible=false) to record that the variable was accessed
-      if (!assignment.exposed) {
-        _queueExposure(assignment);
+      if (_isHoldoutKey(key)) {
+        return _resolveVariableValue(key, defaultValue, false);
       }
-      if (assignment.variables.containsKey(key)) {
-        return assignment.variables[key];
+      final Assignment? assignment = getVariableAssignment(key);
+      if (assignment != null) {
+        // Queue exposure when assignment exists, regardless of whether key is in variables
+        // This matches JavaScript SDK behavior - exposure is logged even when user
+        // is not in traffic (eligible=false) to record that the variable was accessed
+        if (!assignment.exposed) {
+          _queueExposure(assignment);
+        }
+        if (assignment.variables.containsKey(key)) {
+          return assignment.variables[key];
+        }
       }
+      return defaultValue;
+    } finally {
+      --_hookDepth;
     }
-    return defaultValue;
   }
 
-  dynamic peekVariableValue(final String key, final dynamic defaultValue) =>
-      _nested(() => _peekVariableValue(key, defaultValue));
+  dynamic peekVariableValue(final String key, final dynamic defaultValue) {
+    ++_hookDepth;
+    try {
+      checkReady(true);
 
-  dynamic _peekVariableValue(final String key, final dynamic defaultValue) {
-    checkReady(true);
-
-    if (_isHoldoutKey(key)) {
-      return _resolveVariableValue(key, defaultValue, true);
-    }
-    final Assignment? assignment = getVariableAssignment(key);
-    if (assignment != null) {
-      if (assignment.variables.containsKey(key)) {
-        return assignment.variables[key];
+      if (_isHoldoutKey(key)) {
+        return _resolveVariableValue(key, defaultValue, true);
       }
+      final Assignment? assignment = getVariableAssignment(key);
+      if (assignment != null) {
+        if (assignment.variables.containsKey(key)) {
+          return assignment.variables[key];
+        }
+      }
+      return defaultValue;
+    } finally {
+      --_hookDepth;
     }
-    return defaultValue;
   }
 
   void track(final String goalName, final Map<String, dynamic>? properties) {
-    _nested(checkNotClosed);
+    ++_hookDepth;
+    try {
+      checkNotClosed();
 
-    final GoalAchievement achievement = GoalAchievement(
-      name: goalName,
-      achievedAt: clock_.millis(),
-      properties: properties == null ? null : Map.of(properties),
-    );
+      final GoalAchievement achievement = GoalAchievement(
+        name: goalName,
+        achievedAt: clock_.millis(),
+        properties: properties == null ? null : Map.of(properties),
+      );
 
-    pendingCount_++;
-    achievements_.add(achievement);
+      pendingCount_++;
+      achievements_.add(achievement);
 
-    _logEvent(EventType.goal, achievement);
+      _logEvent(EventType.goal, achievement);
 
-    setTimeout();
+      setTimeout();
+    } finally {
+      --_hookDepth;
+    }
   }
 
   Future<void> publish() {
-    _nested(checkNotClosed);
+    ++_hookDepth;
+    try {
+      checkNotClosed();
 
-    return flush();
+      return flush();
+    } finally {
+      --_hookDepth;
+    }
   }
 
   int getPendingCount() {
     return pendingCount_;
   }
 
-  Future<void> refresh() async {
-    _nested(checkNotClosed);
+  Future<void> refresh() {
+    ++_hookDepth;
+    try {
+      return _refresh();
+    } finally {
+      --_hookDepth;
+    }
+  }
+
+  Future<void> _refresh() async {
+    checkNotClosed();
 
     // A failed context is not recovered by a refresh (JS context.ts _refresh).
     if (failed_) {
@@ -628,83 +701,88 @@ class Context {
   /// does not mean [isClosed]. That future may be ignored without raising an
   /// unhandled error; a caller that awaits it still sees the failure.
   Future<void> close() {
-    if (closed_) {
-      return Future.value();
-    }
-
-    final Set<Future<void>> alreadySent =
-        _publisherRunning ? Set.of(_inFlightFlushes) : const {};
-
-    Completer<void>? closing = closingFuture_;
-    if (closing == null) {
-      clearRefreshTimer();
-
-      if (pendingCount_ == 0 &&
-          _inFlightFlushes.isEmpty &&
-          !_publisherRunning) {
-        closed_ = true;
-        _logEvent(EventType.close, null);
+    ++_hookDepth;
+    try {
+      if (closed_) {
         return Future.value();
       }
 
-      final Completer<void> started = Completer<void>();
-      closing = started;
-      closingFuture_ = started;
-      closing_ = true;
-      // A close started inside the publisher returns another future, so its
-      // failure must not surface as unhandled when no caller awaits this one.
-      started.future.then((_) {}, onError: (_) {});
+      final Set<Future<void>> alreadySent =
+          _publisherRunning ? Set.of(_inFlightFlushes) : const {};
 
-      // The context closes only once nothing is queued and no batch already
-      // sent can still fail and put its events back, so a failed delivery is
-      // retried rather than stranded. Events queued meanwhile (by an exposure
-      // logger, or a read still in progress) are sent too.
-      // A batch still out (the publish that called a nested close among
-      // them) is awaited directly, never polled through completed futures.
-      Future<void> drain() =>
-          (_publisherRunning ? _flushBatch() : flush()).then((_) {
-            if (pendingCount_ == 0 && _inFlightFlushes.isEmpty) {
-              return null;
-            }
-            return _batchesSettled().then((_) => drain());
-          });
+      Completer<void>? closing = closingFuture_;
+      if (closing == null) {
+        clearRefreshTimer();
 
-      drain().then((_) {
-        closing_ = false;
-        closingFuture_ = null;
-        closed_ = true;
-        started.complete();
-        _logEvent(EventType.close, null);
-      }).catchError((exception) {
-        // A failed final publish leaves the context open with its events
-        // queued, so close() can be retried. Automatic refresh stays off,
-        // even when data is installed later (2.1 closed the context here),
-        // until a successful explicit refresh().
-        closing_ = false;
-        closingFuture_ = null;
-        _closeFailed = true;
-        started.completeError(exception);
-      });
+        if (pendingCount_ == 0 &&
+            _inFlightFlushes.isEmpty &&
+            !_publisherRunning) {
+          closed_ = true;
+          _logEvent(EventType.close, null);
+          return Future.value();
+        }
+
+        final Completer<void> started = Completer<void>();
+        closing = started;
+        closingFuture_ = started;
+        closing_ = true;
+        // A close started inside the publisher returns another future, so its
+        // failure must not surface as unhandled when no caller awaits this one.
+        started.future.then((_) {}, onError: (_) {});
+
+        // The context closes only once nothing is queued and no batch already
+        // sent can still fail and put its events back, so a failed delivery is
+        // retried rather than stranded. Events queued meanwhile (by an exposure
+        // logger, or a read still in progress) are sent too.
+        // A batch still out (the publish that called a nested close among
+        // them) is awaited directly, never polled through completed futures.
+        Future<void> drain() =>
+            (_publisherRunning ? _flushBatch() : flush()).then((_) {
+              if (pendingCount_ == 0 && _inFlightFlushes.isEmpty) {
+                return null;
+              }
+              return _batchesSettled().then((_) => drain());
+            });
+
+        drain().then((_) {
+          closing_ = false;
+          closingFuture_ = null;
+          closed_ = true;
+          started.complete();
+          _logEvent(EventType.close, null);
+        }).catchError((exception) {
+          // A failed final publish leaves the context open with its events
+          // queued, so close() can be retried. Automatic refresh stays off,
+          // even when data is installed later (2.1 closed the context here),
+          // until a successful explicit refresh().
+          closing_ = false;
+          closingFuture_ = null;
+          _closeFailed = true;
+          started.completeError(exception);
+        });
+      }
+
+      if (!_publisherRunning) {
+        return closing.future;
+      }
+      // Called from inside the publisher, close() does not wait for that
+      // publish, which may itself wait for close() (JS context.ts _flush). It
+      // completes when the batches this call sends, including resends of events
+      // put back meanwhile, have been delivered, and fails if one of them fails.
+      // Its future may be ignored: a failure then raises no unhandled error
+      // (Java's CompletableFuture contract), and the publish that called it may
+      // still resend the events.
+      final Future<void> queued = _sendQueued();
+      final Future<void> sent = Future.wait([
+        for (final Future<void> batch in _inFlightFlushes)
+          if (!alreadySent.contains(batch)) batch,
+        queued,
+      ]).then((_) {});
+      sent.then((_) {}, onError: (_) {});
+      return sent;
+    } finally {
+      --_hookDepth;
     }
-
-    if (!_publisherRunning) {
-      return closing.future;
-    }
-    // Called from inside the publisher, close() does not wait for that
-    // publish, which may itself wait for close() (JS context.ts _flush). It
-    // completes when the batches this call sends, including resends of events
-    // put back meanwhile, have been delivered, and fails if one of them fails.
-    // Its future may be ignored: a failure then raises no unhandled error
-    // (Java's CompletableFuture contract), and the publish that called it may
-    // still resend the events.
-    final Future<void> queued = _sendQueued();
-    final Future<void> sent = Future.wait([
-      for (final Future<void> batch in _inFlightFlushes)
-        if (!alreadySent.contains(batch)) batch,
-      queued,
-    ]).then((_) {});
-    sent.then((_) {}, onError: (_) {});
-    return sent;
   }
 
   Future<void> _sendQueued() =>
@@ -719,7 +797,14 @@ class Context {
   // stay queued, so a publisher that nests and fails on every call cannot
   // keep the call running. Inside the publisher, sends at once, since the
   // pending publish may itself wait for this one.
-  Future<void> flush() => _flush(true);
+  Future<void> flush() {
+    ++_hookDepth;
+    try {
+      return _flush(true);
+    } finally {
+      --_hookDepth;
+    }
+  }
 
   Future<void> _flush(final bool followNested) {
     clearTimeout();
@@ -1426,7 +1511,13 @@ class Context {
     // The slot it rejects is not checked again. The lookup goes through
     // getExperiment, as 2.x did, so an override that hides an experiment
     // applies to a warm slot too.
-    final ExperimentVariables? experiment = getExperiment(experimentName);
+    ++_hookDepth;
+    final ExperimentVariables? experiment;
+    try {
+      experiment = getExperiment(experimentName);
+    } finally {
+      --_hookDepth;
+    }
     Assignment? rejected;
     if (experiment == null || !experiment._switchback) {
       final Assignment? cached = assignmentCache_[experimentName];
@@ -1703,22 +1794,28 @@ class Context {
   }
 
   Assignment? getVariableAssignment(final String key) {
-    final List<ExperimentVariables>? keyExperimentVariables =
-        getVariableExperiments(key);
+    ++_hookDepth;
+    try {
+      final List<ExperimentVariables>? keyExperimentVariables =
+          getVariableExperiments(key);
 
-    if (keyExperimentVariables != null) {
-      final int? now = _hasSwitchbacks ? clock_.millis() : null;
-      for (ExperimentVariables experimentVariables in keyExperimentVariables) {
-        final Assignment assignment =
-            _getAssignmentAt(experimentVariables.data.name, now);
-        if (assignment.assigned ||
-            assignment.overridden ||
-            assignment._ruleOverride) {
-          return assignment;
+      if (keyExperimentVariables != null) {
+        final int? now = _hasSwitchbacks ? clock_.millis() : null;
+        for (ExperimentVariables experimentVariables
+            in keyExperimentVariables) {
+          final Assignment assignment =
+              _getAssignmentAt(experimentVariables.data.name, now);
+          if (assignment.assigned ||
+              assignment.overridden ||
+              assignment._ruleOverride) {
+            return assignment;
+          }
         }
       }
+      return null;
+    } finally {
+      --_hookDepth;
     }
-    return null;
   }
 
   // A variable-key candidate, read through getAssignment (so an override
@@ -1732,8 +1829,6 @@ class Context {
     final int outerDepth = _lookupDepth;
     _lookupNow = now;
     _lookupFor = experimentName;
-    // A read of the same experiment nested in an override runs deeper, so
-    // it does not take the candidate's reading.
     _lookupDepth = _hookDepth;
     try {
       return getAssignment(experimentName);
@@ -1814,13 +1909,18 @@ class Context {
   }
 
   void setTimeout() {
-    // A negative publish delay disables the automatic publish.
-    if (isReady() && publishDelay_ >= 0) {
-      timeout_ ??= Timer(Duration(milliseconds: publishDelay_), () {
-        // The failure is already reported through the event logger and the
-        // events stay queued for the next publish.
-        flush().catchError((_) {});
-      });
+    ++_hookDepth;
+    try {
+      // A negative publish delay disables the automatic publish.
+      if (isReady() && publishDelay_ >= 0) {
+        timeout_ ??= Timer(Duration(milliseconds: publishDelay_), () {
+          // The failure is already reported through the event logger and the
+          // events stay queued for the next publish.
+          flush().catchError((_) {});
+        });
+      }
+    } finally {
+      --_hookDepth;
     }
   }
 
@@ -1832,21 +1932,26 @@ class Context {
   }
 
   void setRefreshTimer() {
-    if ((refreshInterval_ > 0) &&
-        (refreshTimer_ == null) &&
-        !closing_ &&
-        !closed_ &&
-        !_closeFailed) {
-      refreshTimer_ =
-          Timer.periodic(Duration(milliseconds: refreshInterval_), (timer) {
-        // Refresh failures are reported through the event logger.
-        _automaticRefresh = true;
-        try {
-          refresh().catchError((_) {});
-        } finally {
-          _automaticRefresh = false;
-        }
-      });
+    ++_hookDepth;
+    try {
+      if ((refreshInterval_ > 0) &&
+          (refreshTimer_ == null) &&
+          !closing_ &&
+          !closed_ &&
+          !_closeFailed) {
+        refreshTimer_ =
+            Timer.periodic(Duration(milliseconds: refreshInterval_), (timer) {
+          // Refresh failures are reported through the event logger.
+          _automaticRefresh = true;
+          try {
+            refresh().catchError((_) {});
+          } finally {
+            _automaticRefresh = false;
+          }
+        });
+      }
+    } finally {
+      --_hookDepth;
     }
   }
 
@@ -1858,124 +1963,129 @@ class Context {
   }
 
   void setData(final ContextData data) {
-    final Map<String, ExperimentVariables> index = {};
-    final Map<String, List<ExperimentVariables>> indexVariables = {};
-    final Set<String> holdoutKeys = {};
+    ++_hookDepth;
+    try {
+      final Map<String, ExperimentVariables> index = {};
+      final Map<String, List<ExperimentVariables>> indexVariables = {};
+      final Set<String> holdoutKeys = {};
 
-    // JS context.ts _init.
-    final Map<int, ContextHoldout> holdoutsById = {};
-    for (final ContextHoldout holdout in data.holdouts) {
-      if (holdout.split.isNotEmpty) {
-        holdoutsById[holdout.id] = holdout;
-      }
-    }
-
-    for (Experiment experiment in data.experiments) {
-      final ExperimentVariables experimentVariables = ExperimentVariables();
-      experimentVariables.data = experiment;
-      if (experiment.randomizationType == _randomizationSwitchback) {
-        final _SwitchbackGrid grid = _SwitchbackGrid(experiment);
-        experimentVariables._grid = grid;
-        experimentVariables._switchbackSources =
-            SwitchbackServing.sources(grid.clusters);
-        experimentVariables._switchbackServable =
-            _switchbackScheduleServable(experimentVariables);
-      } else if (holdoutsById.isNotEmpty) {
-        experimentVariables._holdouts =
-            _resolveHoldouts(experiment.holdoutIds, holdoutsById);
-      }
-      // An unchanged key keeps the previous String, so cached assignments
-      // still match it by identity and reads never compare rule contents.
-      final String ruleKey = _ruleKey(experiment);
-      final String? previousKey = index_[experiment.name]?._ruleKey;
-      experimentVariables._ruleKey =
-          (previousKey != null && previousKey == ruleKey)
-              ? previousKey
-              : ruleKey;
-      for (ExperimentVariant variant in experiment.variants) {
-        if ((variant.config != null) && variant.config!.isNotEmpty) {
-          final Map<String, dynamic>? variables = variableParser_.parse(
-              this, experiment.name, variant.name, variant.config!);
-
-          variables?.forEach((key, value) {
-            if (experimentVariables._holdouts != null) {
-              holdoutKeys.add(key);
-            }
-            List<ExperimentVariables>? keyExperimentVariables =
-                indexVariables[key];
-            if (keyExperimentVariables == null) {
-              keyExperimentVariables = [];
-              indexVariables[key] = keyExperimentVariables;
-            }
-
-            if (!keyExperimentVariables.contains(experimentVariables)) {
-              int insertAt = 0;
-              for (int i = 0; i < keyExperimentVariables.length; i++) {
-                if (keyExperimentVariables[i].data.id <
-                    experimentVariables.data.id) {
-                  insertAt = i + 1;
-                } else {
-                  break;
-                }
-              }
-              keyExperimentVariables.insert(insertAt, experimentVariables);
-            }
-          });
-
-          experimentVariables.variables.add(variables);
-        } else {
-          experimentVariables.variables.add({});
+      // JS context.ts _init.
+      final Map<int, ContextHoldout> holdoutsById = {};
+      for (final ContextHoldout holdout in data.holdouts) {
+        if (holdout.split.isNotEmpty) {
+          holdoutsById[holdout.id] = holdout;
         }
       }
 
-      index[experiment.name] = experimentVariables;
+      for (Experiment experiment in data.experiments) {
+        final ExperimentVariables experimentVariables = ExperimentVariables();
+        experimentVariables.data = experiment;
+        if (experiment.randomizationType == _randomizationSwitchback) {
+          final _SwitchbackGrid grid = _SwitchbackGrid(experiment);
+          experimentVariables._grid = grid;
+          experimentVariables._switchbackSources =
+              SwitchbackServing.sources(grid.clusters);
+          experimentVariables._switchbackServable =
+              _switchbackScheduleServable(experimentVariables);
+        } else if (holdoutsById.isNotEmpty) {
+          experimentVariables._holdouts =
+              _resolveHoldouts(experiment.holdoutIds, holdoutsById);
+        }
+        // An unchanged key keeps the previous String, so cached assignments
+        // still match it by identity and reads never compare rule contents.
+        final String ruleKey = _ruleKey(experiment);
+        final String? previousKey = index_[experiment.name]?._ruleKey;
+        experimentVariables._ruleKey =
+            (previousKey != null && previousKey == ruleKey)
+                ? previousKey
+                : ruleKey;
+        for (ExperimentVariant variant in experiment.variants) {
+          if ((variant.config != null) && variant.config!.isNotEmpty) {
+            final Map<String, dynamic>? variables = variableParser_.parse(
+                this, experiment.name, variant.name, variant.config!);
+
+            variables?.forEach((key, value) {
+              if (experimentVariables._holdouts != null) {
+                holdoutKeys.add(key);
+              }
+              List<ExperimentVariables>? keyExperimentVariables =
+                  indexVariables[key];
+              if (keyExperimentVariables == null) {
+                keyExperimentVariables = [];
+                indexVariables[key] = keyExperimentVariables;
+              }
+
+              if (!keyExperimentVariables.contains(experimentVariables)) {
+                int insertAt = 0;
+                for (int i = 0; i < keyExperimentVariables.length; i++) {
+                  if (keyExperimentVariables[i].data.id <
+                      experimentVariables.data.id) {
+                    insertAt = i + 1;
+                  } else {
+                    break;
+                  }
+                }
+                keyExperimentVariables.insert(insertAt, experimentVariables);
+              }
+            });
+
+            experimentVariables.variables.add(variables);
+          } else {
+            experimentVariables.variables.add({});
+          }
+        }
+
+        index[experiment.name] = experimentVariables;
+      }
+
+      // A switchback keeps its previous generation only while its identity is
+      // unchanged; otherwise it gets a fresh one, which drops its cached slots
+      // lazily on its next resolution.
+      for (final ExperimentVariables installed in index.values) {
+        if (installed._switchback) {
+          final ExperimentVariables? previous = index_[installed.data.name];
+          installed._switchbackGeneration =
+              _sameSwitchbackIdentity(previous, installed)
+                  ? previous!._switchbackGeneration
+                  : ++_switchbackGenerationCounter;
+        }
+      }
+
+      index_ = index;
+      indexVariables_ = indexVariables;
+      _holdoutKeys = holdoutKeys;
+      _hasHoldoutKeys = holdoutKeys.isNotEmpty;
+      data_ = data;
+      _hasSwitchbacks = index.values.any((entry) => entry._switchback);
+      _dataGeneration++;
+
+      // A switchback no longer in the data is not looked up again, so its slots
+      // are dropped now rather than lazily on its next resolution.
+      if (_switchbackEpochs.isNotEmpty) {
+        for (final String experimentName in _switchbackEpochs.keys
+            .where((name) => !index.containsKey(name))
+            .toList()) {
+          _dropSwitchbackEpoch(experimentName);
+        }
+      }
+
+      assignmentCache_.removeWhere((experimentName, assignment) {
+        // Switchback slots are revalidated on their next resolution, which
+        // keeps a slot's cluster key when only its traffic or rules changed.
+        if (assignment.overridden || assignment._switchback) {
+          return false;
+        }
+        final ExperimentVariables? experiment = index[experimentName];
+        if (experiment == null) {
+          return assignment.assigned || assignment._ruleOverride;
+        }
+        return !_experimentMatches(experiment, assignment);
+      });
+
+      setRefreshTimer();
+    } finally {
+      --_hookDepth;
     }
-
-    // A switchback keeps its previous generation only while its identity is
-    // unchanged; otherwise it gets a fresh one, which drops its cached slots
-    // lazily on its next resolution.
-    for (final ExperimentVariables installed in index.values) {
-      if (installed._switchback) {
-        final ExperimentVariables? previous = index_[installed.data.name];
-        installed._switchbackGeneration =
-            _sameSwitchbackIdentity(previous, installed)
-                ? previous!._switchbackGeneration
-                : ++_switchbackGenerationCounter;
-      }
-    }
-
-    index_ = index;
-    indexVariables_ = indexVariables;
-    _holdoutKeys = holdoutKeys;
-    _hasHoldoutKeys = holdoutKeys.isNotEmpty;
-    data_ = data;
-    _hasSwitchbacks = index.values.any((entry) => entry._switchback);
-    _dataGeneration++;
-
-    // A switchback no longer in the data is not looked up again, so its slots
-    // are dropped now rather than lazily on its next resolution.
-    if (_switchbackEpochs.isNotEmpty) {
-      for (final String experimentName in _switchbackEpochs.keys
-          .where((name) => !index.containsKey(name))
-          .toList()) {
-        _dropSwitchbackEpoch(experimentName);
-      }
-    }
-
-    assignmentCache_.removeWhere((experimentName, assignment) {
-      // Switchback slots are revalidated on their next resolution, which
-      // keeps a slot's cluster key when only its traffic or rules changed.
-      if (assignment.overridden || assignment._switchback) {
-        return false;
-      }
-      final ExperimentVariables? experiment = index[experimentName];
-      if (experiment == null) {
-        return assignment.assigned || assignment._ruleOverride;
-      }
-      return !_experimentMatches(experiment, assignment);
-    });
-
-    setRefreshTimer();
   }
 
   static List<ContextHoldout>? _resolveHoldouts(final List<int>? holdoutIds,
@@ -2104,8 +2214,12 @@ class Context {
   final Set<Future<void>> _inFlightFlushes = <Future<void>>{};
   String? _capturingName;
   List<Assignment> _capturedTreatments = const [];
-  // How many reads and event dispatches are running, and how many were when
-  // the capture started: only a read at that depth is the caller's own.
+  // How many SDK calls are running, and how many were when the capture
+  // started. Every public method that can reach code a subclass or a
+  // callback supplies (overridden methods, the event logger, the publisher,
+  // the data provider) runs one level deeper, so only a getTreatment made
+  // directly by the caller of exposedTreatmentWithVariables is at the
+  // capture's depth and supplies its variables.
   int _hookDepth = 0;
   int _captureDepth = 0;
   int _nestedFailures = 0;
@@ -2127,8 +2241,13 @@ extension ContextExtensions on Context {
   /// Sets several units at once, each a [String] or a [num].
   /// [Context.setUnits] keeps its 2.1 `Map<String, String>` parameter.
   void setUnitValues(final Map<String, Object> units) {
-    for (final entry in units.entries) {
-      setUnit(entry.key, entry.value);
+    ++_hookDepth;
+    try {
+      for (final entry in units.entries) {
+        setUnit(entry.key, entry.value);
+      }
+    } finally {
+      --_hookDepth;
     }
   }
 
@@ -2139,12 +2258,22 @@ extension ContextExtensions on Context {
 
   /// Same as [Context.isClosed].
   bool isFinalized() {
-    return isClosed();
+    ++_hookDepth;
+    try {
+      return isClosed();
+    } finally {
+      --_hookDepth;
+    }
   }
 
   /// Same as [Context.isClosing].
   bool isFinalizing() {
-    return isClosing();
+    ++_hookDepth;
+    try {
+      return isClosing();
+    } finally {
+      --_hookDepth;
+    }
   }
 
   /// Same as [Context.close].
@@ -2156,70 +2285,95 @@ extension ContextExtensions on Context {
   /// from [Context.getUnit], so a subclass that overrides it is honoured; a
   /// number is restored only while it matches that UID.
   Object? getUnitValue(final String unitType) {
-    final Context self = this;
-    final Object? value = unitValue(self.units_, unitType);
-    final String? uid = getUnit(unitType);
-    if (uid == null) {
-      return null;
+    ++_hookDepth;
+    try {
+      final Context self = this;
+      final Object? value = unitValue(self.units_, unitType);
+      final String? uid = getUnit(unitType);
+      if (uid == null) {
+        return null;
+      }
+      return (value is num && value.toString() == uid) ? value : uid;
+    } finally {
+      --_hookDepth;
     }
-    return (value is num && value.toString() == uid) ? value : uid;
   }
 
   /// Every unit from [Context.getUnits], numbers included.
   Map<String, Object> getUnitValues() {
-    final Context self = this;
-    final Map<String, String> units = self.units_;
-    return getUnits().map((unitType, uid) {
-      final Object? value = unitValue(units, unitType);
-      return MapEntry(
-          unitType, (value is num && value.toString() == uid) ? value : uid);
-    });
+    ++_hookDepth;
+    try {
+      final Context self = this;
+      final Map<String, String> units = self.units_;
+      return getUnits().map((unitType, uid) {
+        final Object? value = unitValue(units, unitType);
+        return MapEntry(
+            unitType, (value is num && value.toString() == uid) ? value : uid);
+      });
+    } finally {
+      --_hookDepth;
+    }
   }
 
   Set<String> getCustomFieldKeys() {
-    _nested(() => checkReady(true));
+    ++_hookDepth;
+    try {
+      checkReady(true);
 
-    return {
-      for (final experiment in data_!.experiments)
-        for (final field in experiment.customFieldValues ?? []) field.name,
-    };
+      return {
+        for (final experiment in data_!.experiments)
+          for (final field in experiment.customFieldValues ?? []) field.name,
+      };
+    } finally {
+      --_hookDepth;
+    }
   }
 
   dynamic getCustomFieldValue(final String experimentName, final String key) {
-    _nested(() => checkReady(true));
+    ++_hookDepth;
+    try {
+      checkReady(true);
 
-    final field = _customField(experimentName, key);
-    if (field == null) {
-      return null;
-    }
-    switch (field.type) {
-      case 'text':
-      case 'string':
-        return field.value;
-      case 'number':
-        return num.tryParse(field.value);
-      case 'json':
-        try {
-          if (field.value == '') return '';
-          return jsonDecode(field.value);
-        } catch (e) {
-          _logError(e);
-          return null;
-        }
-      case 'boolean':
-        return field.value == 'true';
-      default:
-        _logError(Exception(
-            "Unknown custom field type '${field.type}' for experiment '$experimentName' and key '$key' - you may need to upgrade to the latest SDK version"));
+      final field = _customField(experimentName, key);
+      if (field == null) {
         return null;
+      }
+      switch (field.type) {
+        case 'text':
+        case 'string':
+          return field.value;
+        case 'number':
+          return num.tryParse(field.value);
+        case 'json':
+          try {
+            if (field.value == '') return '';
+            return jsonDecode(field.value);
+          } catch (e) {
+            _logError(e);
+            return null;
+          }
+        case 'boolean':
+          return field.value == 'true';
+        default:
+          _logError(Exception(
+              "Unknown custom field type '${field.type}' for experiment '$experimentName' and key '$key' - you may need to upgrade to the latest SDK version"));
+          return null;
+      }
+    } finally {
+      --_hookDepth;
     }
   }
 
   String? getCustomFieldValueType(
       final String experimentName, final String key) {
-    _nested(() => checkReady(true));
+    ++_hookDepth;
+    try {
+      checkReady(true);
 
-    return _customField(experimentName, key)?.type;
+      return _customField(experimentName, key)?.type;
+    } finally {
+      --_hookDepth;
+    }
   }
 
   CustomFieldValue? _customField(
