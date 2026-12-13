@@ -3,6 +3,7 @@
 // lock-deadlock cases have no Dart counterpart: a Context is used from one
 // isolate and resolves synchronously.
 import 'dart:async';
+import 'dart:typed_data';
 
 import 'package:absmartly_dart/src/audience_matcher.dart';
 import 'package:absmartly_dart/src/context.dart';
@@ -2293,17 +2294,27 @@ void main() {
     'setOverrides',
     'track',
     'publish',
+    'getAssignment of a cold slot',
+    'getAssignment of a warm slot',
+    'checkReady (isReady)',
+    'logError',
+    'finalize',
   ]) {
-    test('aReadReachedThrough${call}NeverSuppliesTheVariables', () async {
+    test('a read reached through $call never supplies the variables', () async {
       late _HookingContext hooked;
       void Function(Context)? onPublish;
       final publisher = _CallbackPublisher((ctx) => onPublish?.call(ctx));
-      await h.create(dataOf([sb(2, hour)]),
+      // exp_other is a unit experiment the override reads.
+      await h.create(
+          dataOf([sb(2, hour), asUnit(switchback(2, 'exp_other', 2, hour))]),
           subclass: (clock, config, data, provider, _, logger) => hooked =
               _HookingContext(clock, config, data, provider, publisher, logger,
                   hookIn: call, thenCall: call));
       h.clock.now = anchor + hour + 10;
       expect(expected2Arms[1], 1);
+      if (call == 'getAssignment of a warm slot') {
+        hooked.peekTreatment('exp_other');
+      }
       var fired = false;
       void readAnotherArm1(Context ctx) {
         if (fired || !hooked.calling) {
@@ -2532,6 +2543,19 @@ class _HookingContext extends Context {
               track('goal', null);
               publish();
               break;
+            case 'getAssignment of a cold slot':
+            case 'getAssignment of a warm slot':
+              getAssignment('exp_other');
+              break;
+            case 'checkReady (isReady)':
+              checkReady(true);
+              break;
+            case 'logError':
+              logError('x');
+              break;
+            case 'finalize':
+              finalize().catchError((_) {});
+              break;
           }
         } finally {
           calling = false;
@@ -2562,6 +2586,47 @@ class _HookingContext extends Context {
       secondRead = false;
       _reading = false;
     }
+  }
+
+  @override
+  Uint8List getUnitHash(String unitType, Object unitUID) {
+    if (hookIn == 'getAssignment of a cold slot' && calling) {
+      onLookup?.call(this);
+    }
+    return super.getUnitHash(unitType, unitUID);
+  }
+
+  @override
+  bool experimentMatches(Experiment experiment, Assignment assignment) {
+    if (hookIn == 'getAssignment of a warm slot' && calling) {
+      onLookup?.call(this);
+    }
+    return super.experimentMatches(experiment, assignment);
+  }
+
+  @override
+  bool isReady() {
+    if (hookIn == 'checkReady (isReady)' && calling) {
+      onLookup?.call(this);
+    }
+    return super.isReady();
+  }
+
+  @override
+  void logEvent(EventType event, dynamic data) {
+    if (hookIn == 'logError' && calling) {
+      onLookup?.call(this);
+    }
+    beforeSuper?.call(this, event, data);
+    super.logEvent(event, data);
+  }
+
+  @override
+  Future<void> close() {
+    if (hookIn == 'finalize' && calling) {
+      onLookup?.call(this);
+    }
+    return super.close();
   }
 
   @override
@@ -2604,12 +2669,6 @@ class _HookingContext extends Context {
       onLookup?.call(this);
     }
     return super.getAssignment(experimentName);
-  }
-
-  @override
-  void logEvent(EventType event, dynamic data) {
-    beforeSuper?.call(this, event, data);
-    super.logEvent(event, data);
   }
 }
 

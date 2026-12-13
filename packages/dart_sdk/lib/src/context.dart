@@ -927,10 +927,15 @@ class Context {
   }
 
   void checkReady(final bool expectNotClosed) {
-    if (!isReady()) {
-      throw Exception("ABSmartly Context is not yet ready");
-    } else if (expectNotClosed) {
-      checkNotClosed();
+    ++_hookDepth;
+    try {
+      if (!isReady()) {
+        throw Exception("ABSmartly Context is not yet ready");
+      } else if (expectNotClosed) {
+        checkNotClosed();
+      }
+    } finally {
+      --_hookDepth;
     }
   }
 
@@ -1512,24 +1517,24 @@ class Context {
     // getExperiment, as 2.x did, so an override that hides an experiment
     // applies to a warm slot too.
     ++_hookDepth;
-    final ExperimentVariables? experiment;
     try {
-      experiment = getExperiment(experimentName);
+      final ExperimentVariables? experiment = getExperiment(experimentName);
+      Assignment? rejected;
+      if (experiment == null || !experiment._switchback) {
+        final Assignment? cached = assignmentCache_[experimentName];
+        if (cached != null && !cached._switchback) {
+          if (_isUnitAssignmentCurrent(cached, cassignments_[experimentName],
+              overrides_[experimentName], experiment)) {
+            return cached;
+          }
+          rejected = cached;
+        }
+      }
+      return _getAssignment(experimentName, experiment, now,
+          rejected: rejected);
     } finally {
       --_hookDepth;
     }
-    Assignment? rejected;
-    if (experiment == null || !experiment._switchback) {
-      final Assignment? cached = assignmentCache_[experimentName];
-      if (cached != null && !cached._switchback) {
-        if (_isUnitAssignmentCurrent(cached, cassignments_[experimentName],
-            overrides_[experimentName], experiment)) {
-          return cached;
-        }
-        rejected = cached;
-      }
-    }
-    return _getAssignment(experimentName, experiment, now, rejected: rejected);
   }
 
   // Set by _getAssignmentAt for its candidate.
@@ -2146,7 +2151,12 @@ class Context {
   }
 
   void logError(error) {
-    logEvent(EventType.error, error);
+    ++_hookDepth;
+    try {
+      logEvent(EventType.error, error);
+    } finally {
+      --_hookDepth;
+    }
   }
 
   late Clock clock_;
@@ -2278,7 +2288,12 @@ extension ContextExtensions on Context {
 
   /// Same as [Context.close].
   Future<void> finalize() {
-    return close();
+    ++_hookDepth;
+    try {
+      return close();
+    } finally {
+      --_hookDepth;
+    }
   }
 
   /// The UID of [unitType] as set: a [String] or a [num]. The unit comes
