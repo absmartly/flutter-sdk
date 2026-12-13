@@ -903,6 +903,28 @@ void main() {
       expect(context.getTreatment('exp_test_ab'), variant);
     });
 
+    // A cold read, and the re-resolution of a stale slot, consult
+    // getExperiment once, so a stateful override decides the read with its
+    // first answer.
+    test('aReadConsultsGetExperimentOnce', () async {
+      final config = ContextConfig.create()..setUnits(units);
+      final context = _HidingContext(clock, config, dataFutureReady,
+          dataProvider, eventHandler, variableParser, audienceMatcher);
+      await context.waitUntilReady();
+      final int variant = expectedVariants['exp_test_ab']!;
+      context.hideAfterFirstLookup = 'exp_test_ab';
+      expect(context.getTreatment('exp_test_ab'), variant);
+      expect(context.lookups['exp_test_ab'], 1);
+
+      // A custom assignment makes the cached slot stale.
+      context.hidden.clear();
+      context.setCustomAssignment('exp_test_ab', 0);
+      context.hideAfterFirstLookup = 'exp_test_ab';
+      context.lookups.clear();
+      expect(context.peekTreatment('exp_test_ab'), 0);
+      expect(context.lookups['exp_test_ab'], 1);
+    });
+
     test('peekTreatment', () async {
       final Context context = createReadyContext();
       await context.waitUntilReady();
@@ -4612,12 +4634,23 @@ class _HidingContext extends Context {
             variableParser, audienceMatcher, null);
 
   final Set<String> hidden = {};
+  final Map<String, int> lookups = {};
+  // Answers once for this experiment, then hides it.
+  String? hideAfterFirstLookup;
 
   @override
-  ExperimentVariables? getExperiment(final String experimentName) =>
-      hidden.contains(experimentName)
-          ? null
-          : super.getExperiment(experimentName);
+  ExperimentVariables? getExperiment(final String experimentName) {
+    lookups[experimentName] = (lookups[experimentName] ?? 0) + 1;
+    if (hideAfterFirstLookup == experimentName) {
+      hideAfterFirstLookup = null;
+      hidden.add(experimentName);
+      final ExperimentVariables? found = super.getExperiment(experimentName);
+      return found;
+    }
+    return hidden.contains(experimentName)
+        ? null
+        : super.getExperiment(experimentName);
+  }
 }
 
 class _StringHashContext extends Context {

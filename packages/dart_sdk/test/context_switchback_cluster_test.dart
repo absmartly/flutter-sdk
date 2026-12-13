@@ -186,7 +186,6 @@ void main() {
       context.setAttribute('city', value);
       harness.clock.now = anchor + 10;
       expect(context.getTreatment('exp_sb'), 0, reason: '$value');
-      // Variant 0's own config, like any ineligible assignment.
       expect(context.getVariableValue('sb.arm', -1), 0, reason: '$value');
       expect(context.getPendingCount(), 0, reason: '$value');
     }

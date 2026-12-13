@@ -183,8 +183,8 @@ void main() {
     expect(decodedOrders(payload).single, ['store_id', '2']);
   });
 
-  // A deep unrelated value costs the scan linear time and memory: the
-  // previous per-frame path copies ran node out of heap here.
+  // A deep unrelated value costs the scan time and memory linear in its
+  // depth, so it neither exhausts memory nor drops the order.
   test('a very deeply nested payload keeps the order', () {
     final deep = '${'[' * 100000}${']' * 100000}';
     final payload = '{"experiments":['

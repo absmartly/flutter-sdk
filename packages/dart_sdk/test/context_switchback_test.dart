@@ -370,7 +370,6 @@ void main() {
     for (int i = 0; i < 4; ++i) {
       h.clock.now = anchor + i * hour;
       expect(context.getTreatment('exp_sb'), 0);
-      // Variant 0's own config, like any ineligible assignment.
       expect(context.getVariableValue('sb.arm', -1), 0);
     }
     expect(context.getPendingCount(), 0);
@@ -2022,6 +2021,111 @@ void main() {
     expect(treatment.value, {'sb.arm': 1});
   });
 
+  // The same, with the read in an overridden logEvent before it calls super:
+  // reads during the context's event dispatch never supply the variables.
+  test('anExposureHookReadBeforeSuperNeverSuppliesTheVariables', () async {
+    late _HookingContext hooked;
+    await h.create(dataOf([sb(2, hour)]),
+        subclass: (clock, config, data, provider, publisher, logger) => hooked =
+            _HookingContext(clock, config, data, provider, publisher, logger));
+    h.clock.now = anchor + hour + 10;
+    expect(expected2Arms[1], 1);
+    var fired = false;
+    hooked.beforeSuper = (ctx, type, data) {
+      if (fired ||
+          type != EventType.exposure ||
+          (data as Exposure).variant != 0) {
+        return;
+      }
+      fired = true;
+      final reconfigured = sb(2, hour)..iteration = 2;
+      reconfigured.variants[1] =
+          ExperimentVariant(name: 'B', config: '{"sb.arm":99}');
+      ctx.setData(dataOf([reconfigured]));
+      ctx.setCustomAssignment('exp_sb', 1);
+      expect(ctx.getTreatment('exp_sb'), 1);
+    };
+    final treatment = exposedTreatmentWithVariables(hooked, 'exp_sb');
+    expect(treatment.key, 1);
+    expect(treatment.value, {'sb.arm': 1});
+  });
+
+  // The same, with the hook's read made from a getExperiment or getAssignment
+  // override during the override's second read: a read nested in another
+  // read never supplies the variables either.
+  for (final hookIn in ['getExperiment', 'getAssignment']) {
+    test('aReadNestedIn${hookIn}NeverSuppliesTheVariables', () async {
+      late _HookingContext hooked;
+      await h.create(dataOf([sb(2, hour)]),
+          subclass: (clock, config, data, provider, publisher, logger) =>
+              hooked = _HookingContext(
+                  clock, config, data, provider, publisher, logger,
+                  hookIn: hookIn));
+      h.clock.now = anchor + hour + 10;
+      var fired = false;
+      hooked.onLookup = (ctx) {
+        if (fired || !hooked.secondRead) {
+          return;
+        }
+        fired = true;
+        final reconfigured = sb(2, hour)..iteration = 2;
+        reconfigured.variants[1] =
+            ExperimentVariant(name: 'B', config: '{"sb.arm":99}');
+        ctx.setData(dataOf([reconfigured]));
+        ctx.setCustomAssignment('exp_sb', 1);
+        expect(ctx.getTreatment('exp_sb'), 1);
+        ctx.setCustomAssignment('exp_sb', 0);
+      };
+      final treatment = exposedTreatmentWithVariables(hooked, 'exp_sb');
+      expect(fired, isTrue);
+      expect(treatment.key, 1);
+      expect(treatment.value, {'sb.arm': 1});
+    });
+  }
+
+  // A subclass that overrides getAssignment decides variable reads too, for
+  // a switchback as for a unit experiment.
+  for (final switchback in [false, true]) {
+    test(
+        'aGetAssignmentOverrideDecidesVariableReads'
+        '${switchback ? 'ForASwitchback' : 'ForAUnitExperiment'}', () async {
+      final experiment = sb(2, hour)..fullOnVariant = 1;
+      final context = await h.create(
+          dataOf([switchback ? experiment : asUnit(experiment)]),
+          subclass: (clock, config, data, provider, publisher, logger) =>
+              _VariableOverridingContext(
+                  clock, config, data, provider, publisher, logger));
+      h.clock.now = anchor + 10;
+      expect(context.peekVariableValue('sb.arm', -1), 'customer');
+      expect(context.getVariableValue('sb.arm', -1), 'customer');
+    });
+  }
+
+  // A provider can build an Experiment itself; on the web an int field may
+  // then be infinite, or 2^63 or more, which no Java long (and so no
+  // Collector schedule) can hold. Such a period or seed is unservable:
+  // control, nothing exposed.
+  for (final field in ['infinite period', 'period of 2^63', 'infinite seed']) {
+    test('a provider-built $field is unservable', () async {
+      if (!identical(0, 0.0)) {
+        return; // On the VM an int is a 64-bit integer.
+      }
+      final dynamic value =
+          field == 'period of 2^63' ? 9223372036854775808.0 : double.infinity;
+      final experiment = sb(2, hour);
+      if (field == 'infinite seed') {
+        experiment.seedHi = value as int;
+      } else {
+        experiment.switchbackPeriodMs = value as int;
+      }
+      final context = await h.create(dataOf([experiment]),
+          attributes: {clusterPath: 'Faro'}, clusterAttribute: false);
+      h.clock.now = anchor + 10;
+      expect(context.getTreatment('exp_sb'), 0);
+      expect(context.getPendingCount(), 0);
+    });
+  }
+
   // A customer Experiment whose noSuchMethod returns normally: its switchback
   // fields live in the SDK's per-object storage, and the context serves it as
   // a switchback.
@@ -2087,4 +2191,103 @@ class _LenientExperiment extends LegacyExperiment {
 
   @override
   dynamic noSuchMethod(Invocation invocation) => null;
+}
+
+// Replaces the variables of every assignment it returns.
+class _VariableOverridingContext extends Context {
+  _VariableOverridingContext(
+      Clock clock,
+      ContextConfig config,
+      ContextData data,
+      ContextDataProvider provider,
+      ContextPublisher publisher,
+      ContextEventLogger logger)
+      : super(
+            clock,
+            config,
+            Completer<ContextData>()..complete(data),
+            provider,
+            publisher,
+            DefaultVariableParser(),
+            AudienceMatcher(DefaultAudienceDeserializer()),
+            logger);
+
+  @override
+  Assignment getAssignment(String experimentName) {
+    final Assignment assignment = super.getAssignment(experimentName);
+    assignment.variables = {'sb.arm': 'customer'};
+    return assignment;
+  }
+}
+
+// Reads twice like _TwoReadContext (returning the first read, with a custom
+// assignment between them; a nested read is a plain read). Runs
+// [beforeSuper] in logEvent before super, and [onLookup] in the lookup
+// override named [hookIn].
+class _HookingContext extends Context {
+  _HookingContext(
+      Clock clock,
+      ContextConfig config,
+      ContextData data,
+      ContextDataProvider provider,
+      ContextPublisher publisher,
+      ContextEventLogger logger,
+      {this.hookIn})
+      : super(
+            clock,
+            config,
+            Completer<ContextData>()..complete(data),
+            provider,
+            publisher,
+            DefaultVariableParser(),
+            AudienceMatcher(DefaultAudienceDeserializer()),
+            logger);
+
+  void Function(Context context, EventType type, dynamic data)? beforeSuper;
+  // Runs in the getExperiment or getAssignment override named [hookIn].
+  final String? hookIn;
+  void Function(Context context)? onLookup;
+  bool secondRead = false;
+
+  bool _reading = false;
+
+  @override
+  int getTreatment(String experimentName) {
+    if (_reading) {
+      return super.getTreatment(experimentName);
+    }
+    _reading = true;
+    try {
+      final int first = super.getTreatment(experimentName);
+      setCustomAssignment(experimentName, 0);
+      secondRead = true;
+      super.getTreatment(experimentName);
+      return first;
+    } finally {
+      secondRead = false;
+      _reading = false;
+    }
+  }
+
+  @override
+  ExperimentVariables? getExperiment(String experimentName) {
+    if (hookIn == 'getExperiment') {
+      onLookup?.call(this);
+    }
+    return super.getExperiment(experimentName);
+  }
+
+  @override
+  Assignment getAssignment(String experimentName) {
+    if (hookIn == 'getAssignment') {
+      onLookup?.call(this);
+    }
+    return super.getAssignment(experimentName);
+  }
+
+  @override
+  void logEvent(EventType event, dynamic data) {
+    beforeSuper?.call(this, event, data);
+    super.logEvent(event, data);
+  }
 }

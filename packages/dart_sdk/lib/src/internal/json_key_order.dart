@@ -8,7 +8,6 @@ import 'context_counters.dart';
 class ClusterKeyOrder {
   const ClusterKeyOrder(this.experiment, this.keys);
 
-  // The index of the experiment in the root "experiments" array.
   final int experiment;
   final List<String> keys;
 }

@@ -106,7 +106,7 @@ class Context {
       }
       _completeReady();
 
-      logEvent(EventType.ready, refreshWon ? data_ : data);
+      _logEvent(EventType.ready, refreshWon ? data_ : data);
 
       if (!_refreshInstalled && getPendingCount() > 0) {
         setTimeout();
@@ -116,7 +116,7 @@ class Context {
         setDataFailed(exception);
       }
       _completeReady();
-      logError(exception);
+      _logError(exception);
     });
   }
 
@@ -304,13 +304,23 @@ class Context {
   int getTreatment(final String experimentName) {
     checkReady(true);
 
-    final Assignment assignment = getAssignment(experimentName);
+    // Reads made while this one runs (from a getAssignment or getExperiment
+    // override, or an event hook) are nested: only a read made directly by
+    // the caller of exposedTreatmentWithVariables supplies its variables.
+    final bool direct = _hookDepth == _captureDepth;
+    ++_hookDepth;
+    final Assignment assignment;
+    try {
+      assignment = getAssignment(experimentName);
 
-    if (!assignment.exposed) {
-      _triggerExposures(assignment);
+      if (!assignment.exposed) {
+        _triggerExposures(assignment);
+      }
+    } finally {
+      --_hookDepth;
     }
 
-    if (_capturingName == experimentName && _loggerDepth == _captureDepth) {
+    if (direct && _capturingName == experimentName) {
       _capturedTreatments.add(assignment);
     }
 
@@ -392,7 +402,7 @@ class Context {
     pendingCount_++;
     exposures_.add(exposure);
 
-    logEvent(EventType.exposure, exposure);
+    _logEvent(EventType.exposure, exposure);
 
     setTimeout();
   }
@@ -492,7 +502,7 @@ class Context {
     pendingCount_++;
     achievements_.add(achievement);
 
-    logEvent(EventType.goal, achievement);
+    _logEvent(EventType.goal, achievement);
 
     setTimeout();
   }
@@ -531,7 +541,7 @@ class Context {
         refreshing_ = false;
         _explicitRefresh = false;
         refreshing.completeError(error);
-        logError(error);
+        _logError(error);
       }
 
       try {
@@ -564,7 +574,7 @@ class Context {
           }
           _explicitRefresh = false;
           refreshing.complete();
-          logEvent(EventType.refresh, data);
+          _logEvent(EventType.refresh, data);
           // This refresh made the context ready before the initial fetch
           // settled: events queued before ready are due now. The ready future
           // still completes when the initial fetch settles, so the ready and
@@ -615,7 +625,7 @@ class Context {
           _inFlightFlushes.isEmpty &&
           !_publisherRunning) {
         closed_ = true;
-        logEvent(EventType.close, null);
+        _logEvent(EventType.close, null);
         return Future.value();
       }
 
@@ -646,7 +656,7 @@ class Context {
         closingFuture_ = null;
         closed_ = true;
         started.complete();
-        logEvent(EventType.close, null);
+        _logEvent(EventType.close, null);
       }).catchError((exception) {
         // A failed final publish leaves the context open with its events
         // queued, so close() can be retried. Automatic refresh stays off,
@@ -765,7 +775,7 @@ class Context {
       exposures_.insertAll(0, exposures);
       achievements_.insertAll(0, achievements);
       pendingCount_ += eventCount;
-      logError(error);
+      _logError(error);
       result.completeError(error);
     }
 
@@ -794,7 +804,7 @@ class Context {
       try {
         eventHandler_.publish(this, event).future.then((_) {
           result.complete();
-          logEvent(EventType.publish, event);
+          _logEvent(EventType.publish, event);
         }, onError: restore);
       } finally {
         _publisherRunning = wasPublisherRunning;
@@ -869,7 +879,6 @@ class Context {
 
   static void _pinSwitchbackConfig(
       final Assignment assignment, final ExperimentVariables entry) {
-    assignment._switchback = entry._switchback;
     assignment._grid = entry._grid;
   }
 
@@ -877,6 +886,10 @@ class Context {
   // start that is set, hour aligned and in [0, 10000-01-01) (it is used as
   // served, never rounded), a period > 0 and at least two arms. An unservable
   // schedule only replaces the draw: assignment rules and full-on still apply.
+  // A period the Collector cannot read as a 64-bit integer (on the web an
+  // int may be 2^63 or more, or infinite: an overflowing JSON number, or a
+  // provider-built Experiment) and a non-finite seed are unservable too, so
+  // they never reach the draw.
   static bool _switchbackScheduleServable(final ExperimentVariables entry) {
     final int? startAt = entry._grid!.startAt;
     final int? periodMs = entry._grid!.periodMs;
@@ -886,10 +899,12 @@ class Context {
         startAt % _switchbackAnchorAlignmentMs != 0) {
       return false;
     }
-    if (periodMs == null || periodMs <= 0) {
+    if (periodMs == null || periodMs <= 0 || periodMs >= _twoTo63) {
       return false;
     }
-    return entry.data.split.length >= 2;
+    return entry.data.seedHi.isFinite &&
+        entry.data.seedLo.isFinite &&
+        entry.data.split.length >= 2;
   }
 
   // periodIndex = floorDiv(now - switchbackStartAt, switchbackPeriodMs), as
@@ -1099,8 +1114,6 @@ class Context {
     assignment._switchbackServing = serving;
     assignment.variant = 0;
     if (serving.status == SwitchbackStatus.absent) {
-      // No linked unit: the experiment does not apply, like an unset unit
-      // type.
       assignment.unitType = _switchbackFallbackUnitType(entry);
       assignment.eligible = false;
       assignment._switchbackSilent = true;
@@ -1403,25 +1416,26 @@ class Context {
         rejected = cached;
       }
     }
-    return _getAssignment(experimentName, null, rejected: rejected);
+    // Taken once: a read nested in this one (by an event hook) reads the
+    // clock itself.
+    final int? now = _lookupNow;
+    _lookupNow = null;
+    return _getAssignment(experimentName, experiment, now, rejected: rejected);
   }
 
-  // A variable-key lookup's switchback candidate, resolved at the lookup's
-  // single clock reading.
-  Assignment _getSwitchbackAssignment(
-      final String experimentName, final int now) {
-    ContextCounters.assignmentLookups++;
-    return _getAssignment(experimentName, now);
-  }
+  // The clock reading a variable-key lookup shares among the switchbacks it
+  // resolves through getAssignment; null outside such a lookup.
+  int? _lookupNow;
 
-  // [now] is the caller's clock reading, shared by every switchback a
-  // variable-key lookup resolves; read here when null.
-  Assignment _getAssignment(final String experimentName, int? now,
+  // [experiment] is getAssignment's lookup, so a read consults getExperiment
+  // once. [now] is the clock reading a switchback resolves at; read here when
+  // null.
+  Assignment _getAssignment(final String experimentName,
+      final ExperimentVariables? experiment, int? now,
       {Assignment? rejected}) {
     ContextCounters.slowAssignmentLookups++;
     final int? custom = cassignments_[experimentName];
     final int? override = overrides_[experimentName];
-    final ExperimentVariables? experiment = getExperiment(experimentName);
 
     // A switchback reads the clock once per resolution: the reading selects
     // the period slot and stamps the exposure (see _queueExposure). Each
@@ -1677,9 +1691,7 @@ class Context {
       final int? now = _hasSwitchbacks ? clock_.millis() : null;
       for (ExperimentVariables experimentVariables in keyExperimentVariables) {
         final Assignment assignment =
-            now != null && experimentVariables._switchback
-                ? _getSwitchbackAssignment(experimentVariables.data.name, now)
-                : getAssignment(experimentVariables.data.name);
+            _getAssignmentAt(experimentVariables.data.name, now);
         if (assignment.assigned ||
             assignment.overridden ||
             assignment._ruleOverride) {
@@ -1688,6 +1700,18 @@ class Context {
       }
     }
     return null;
+  }
+
+  // A variable-key candidate, read through getAssignment (so an override
+  // applies) with the switchbacks it resolves sharing the lookup's clock
+  // reading [now].
+  Assignment _getAssignmentAt(final String experimentName, final int? now) {
+    _lookupNow = now;
+    try {
+      return getAssignment(experimentName);
+    } finally {
+      _lookupNow = null;
+    }
   }
 
   bool _isHoldoutKey(final String key) {
@@ -1711,9 +1735,7 @@ class Context {
     for (ExperimentVariables experimentVariables
         in getVariableExperiments(key) ?? const []) {
       final Assignment assignment =
-          now != null && experimentVariables._switchback
-              ? _getSwitchbackAssignment(experimentVariables.data.name, now)
-              : getAssignment(experimentVariables.data.name);
+          _getAssignmentAt(experimentVariables.data.name, now);
       if (!assignment._hasVariables) {
         continue;
       }
@@ -1822,7 +1844,6 @@ class Context {
       final ExperimentVariables experimentVariables = ExperimentVariables();
       experimentVariables.data = experiment;
       if (experiment.randomizationType == _randomizationSwitchback) {
-        experimentVariables._switchback = true;
         final _SwitchbackGrid grid = _SwitchbackGrid(experiment);
         experimentVariables._grid = grid;
         experimentVariables._switchbackSources =
@@ -1952,12 +1973,30 @@ class Context {
   // A throwing event logger must not change control flow (JS context.ts
   // _logEvent/_logError swallow observer exceptions).
   void logEvent(EventType event, dynamic data) {
-    ++_loggerDepth;
     try {
       eventLogger_?.handleEvent(this, event, data);
-    } catch (_) {
+    } catch (_) {}
+  }
+
+  // The context's own event dispatch, through the overridable logEvent and
+  // logError. Reads an event hook makes (an override's, before or after
+  // super, or the configured logger's) are nested, so they never supply the
+  // variables of an exposedTreatmentWithVariables in progress.
+  void _logEvent(final EventType event, final dynamic data) {
+    ++_hookDepth;
+    try {
+      logEvent(event, data);
     } finally {
-      --_loggerDepth;
+      --_hookDepth;
+    }
+  }
+
+  void _logError(final dynamic error) {
+    ++_hookDepth;
+    try {
+      logError(error);
+    } finally {
+      --_hookDepth;
     }
   }
 
@@ -2000,6 +2039,9 @@ class Context {
   // hour aligned and in [0, 10000-01-01T00:00:00Z).
   static const int _switchbackAnchorAlignmentMs = 3600000;
   static const int _switchbackMaxAnchorMs = 253402300800000;
+  // 2^63 as a double: an int at or above it is not a Java long (only the web
+  // has one).
+  static const double _twoTo63 = 9223372036854775808.0;
   static final BigInt _uint32Mask = BigInt.from(0xffffffff);
 
   final List<Exposure> exposures_ = [];
@@ -2027,10 +2069,9 @@ class Context {
   final Set<Future<void>> _inFlightFlushes = <Future<void>>{};
   String? _capturingName;
   List<Assignment> _capturedTreatments = const [];
-  // How many event loggers are running, and how many were when the capture
-  // started: a read a logger makes during the captured read is its own, and
-  // never supplies the captured treatment's variables.
-  int _loggerDepth = 0;
+  // How many reads and event dispatches are running, and how many were when
+  // the capture started: only a read at that depth is the caller's own.
+  int _hookDepth = 0;
   int _captureDepth = 0;
   int _nestedFailures = 0;
   Object? _nestedError;
@@ -2127,13 +2168,13 @@ extension ContextExtensions on Context {
           if (field.value == '') return '';
           return jsonDecode(field.value);
         } catch (e) {
-          logError(e);
+          _logError(e);
           return null;
         }
       case 'boolean':
         return field.value == 'true';
       default:
-        logError(Exception(
+        _logError(Exception(
             "Unknown custom field type '${field.type}' for experiment '$experimentName' and key '$key' - you may need to upgrade to the latest SDK version"));
         return null;
     }
@@ -2170,12 +2211,11 @@ class ExperimentVariables {
   String _ruleKey = "";
   List? _rules;
   List<ContextHoldout>? _holdouts;
-  bool _switchback = false;
+  bool get _switchback => _grid != null;
   // switchbackClusters in declared order: each linked unit type with its
   // parsed path. Null when the map is missing, empty or unreadable: the
   // legacy path.
   List<SwitchbackSource>? _switchbackSources;
-  // Set for a switchback when installed.
   _SwitchbackGrid? _grid;
   bool _switchbackServable = false;
   // Carried over from the previous install while the switchback identity is
@@ -2266,9 +2306,8 @@ class Assignment {
   bool _hasVariables = false;
   bool exposed = false;
   int _attrsSeq = 0;
-  // The installed switchback grid this assignment was resolved under.
-  bool _switchback = false;
   _SwitchbackGrid? _grid;
+  bool get _switchback => _grid != null;
   // The serving resolution read for this slot (cluster key and serving
   // unit); read once per slot.
   SwitchbackServing? _switchbackServing;
@@ -2398,7 +2437,7 @@ _Capture? _startCapture(final Context context, final String experimentName) {
         context._capturedTreatments, context._captureDepth);
     context._capturingName = experimentName;
     context._capturedTreatments = [];
-    context._captureDepth = context._loggerDepth;
+    context._captureDepth = context._hookDepth;
     return outer;
   } on NoSuchMethodError {
     return null;
