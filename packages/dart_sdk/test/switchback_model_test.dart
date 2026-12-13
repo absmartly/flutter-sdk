@@ -74,6 +74,41 @@ void main() {
     expect(paths.switchbackClusterValues, ['x', '3', 'null']);
   });
 
+  // An overflowing JSON number decodes to infinity, which the web also
+  // reports as an int: it reads as absent there as on the VM, so the
+  // schedule is unservable and nothing is drawn or exposed.
+  test('nonFiniteSwitchbackMillisReadAsAbsent', () {
+    const json = '{"experiments":[{"id":1,"name":"exp","unitType":"u",'
+        '"iteration":1,"seedHi":0,"seedLo":0,"split":[0.5,0.5],'
+        '"trafficSeedHi":0,"trafficSeedLo":0,"trafficSplit":[0,1],'
+        '"fullOnVariant":0,"variants":[],"randomizationType":"switchback",'
+        '"switchbackClusters":{"u":"c"},"switchbackStartAt":1e400,'
+        '"switchbackPeriodMs":1e400,"switchbackCarryoverDurationMs":-1e400,'
+        '"switchbackBurnInDurationMs":1e400,'
+        '"switchbackBurnOutDurationMs":1e400}]}';
+    final bytes = utf8.encode(json);
+    final e = DefaultContextDataDeserializer()
+        .deserialize(bytes, 0, bytes.length)!
+        .experiments
+        .single;
+    expect(e.switchbackStartAt, isNull);
+    expect(e.switchbackPeriodMs, isNull);
+    expect(e.switchbackCarryoverDurationMs, isNull);
+    expect(e.switchbackBurnInDurationMs, isNull);
+    expect(e.switchbackBurnOutDurationMs, isNull);
+    for (final value in [
+      double.infinity,
+      double.negativeInfinity,
+      double.nan
+    ]) {
+      expect(
+          Experiment.fromMap(experimentMap()..['switchbackPeriodMs'] = value)
+              .switchbackPeriodMs,
+          isNull,
+          reason: '$value');
+    }
+  });
+
   test('equalsAndHashCodeCoverEverySwitchbackField', () {
     expect(switchbackExperiment(), switchbackExperiment());
     expect(switchbackExperiment().hashCode, switchbackExperiment().hashCode);

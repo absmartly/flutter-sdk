@@ -528,16 +528,16 @@ class _SwitchbackFields {
     ]);
   }
 
+  // A whole number of milliseconds. Infinity (an overflowing JSON number) is
+  // rejected first: on the web it is also an int.
   static int? _parseMillis(final dynamic value) {
+    if (value is! num || !value.isFinite) {
+      return null;
+    }
     if (value is int) {
       return value;
     }
-    if (value is double &&
-        value.isFinite &&
-        value == value.truncateToDouble()) {
-      return value.toInt();
-    }
-    return null;
+    return value == value.truncateToDouble() ? value.toInt() : null;
   }
 
   bool get isEmpty =>
