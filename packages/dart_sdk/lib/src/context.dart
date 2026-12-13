@@ -302,15 +302,15 @@ class Context {
   }
 
   int getTreatment(final String experimentName) {
-    checkReady(true);
-
-    // Reads made while this one runs (from a getAssignment or getExperiment
-    // override, or an event hook) are nested: only a read made directly by
-    // the caller of exposedTreatmentWithVariables supplies its variables.
+    // Reads made while this one runs (from a checkReady, getAssignment or
+    // getExperiment override, or an event hook) are nested: only a read made
+    // directly by the caller of exposedTreatmentWithVariables supplies its
+    // variables.
     final bool direct = _hookDepth == _captureDepth;
     ++_hookDepth;
     final Assignment assignment;
     try {
+      checkReady(true);
       assignment = getAssignment(experimentName);
 
       if (!assignment.exposed) {
@@ -726,7 +726,6 @@ class Context {
     });
   }
 
-  // Completes when every batch out now has settled, delivered or not.
   Future<void> _batchesSettled() => Future.wait(List.of(_inFlightFlushes)
       .map((batch) => batch.then((_) {}, onError: (_) {})));
 
@@ -875,11 +874,6 @@ class Context {
       return true;
     }
     return entry._grid!.sameAs(assignment._grid!);
-  }
-
-  static void _pinSwitchbackConfig(
-      final Assignment assignment, final ExperimentVariables entry) {
-    assignment._grid = entry._grid;
   }
 
   // Whether the Collector's Registry can serve this switchback's schedule: a
@@ -1101,7 +1095,7 @@ class Context {
       final int? periodIndex,
       final int now) {
     final Experiment data = entry.data;
-    _pinSwitchbackConfig(assignment, entry);
+    assignment._grid = entry._grid;
     assignment._ruleKey = entry._ruleKey;
     assignment._customAssignment = custom;
     assignment.id = data.id;
@@ -1429,9 +1423,7 @@ class Context {
     return _getAssignment(experimentName, experiment, now, rejected: rejected);
   }
 
-  // The clock reading a variable-key lookup shares among the switchbacks it
-  // resolves through getAssignment, and the candidate it is for; null
-  // outside such a lookup.
+  // Set by _getAssignmentAt for its candidate.
   int? _lookupNow;
   String? _lookupFor;
 
@@ -1513,7 +1505,7 @@ class Context {
     if (override != null) {
       if (experiment != null && experiment._switchback) {
         assignment.id = experiment.data.id;
-        _pinSwitchbackConfig(assignment, experiment);
+        assignment._grid = experiment._grid;
         final SwitchbackServing serving =
             _switchbackServing(experiment, cachedServing, now!);
         assignment._switchbackServing = serving;
@@ -1987,9 +1979,14 @@ class Context {
   // A throwing event logger must not change control flow (JS context.ts
   // _logEvent/_logError swallow observer exceptions).
   void logEvent(EventType event, dynamic data) {
+    // A read the logger makes is nested too, whoever called logEvent.
+    ++_hookDepth;
     try {
       eventLogger_?.handleEvent(this, event, data);
-    } catch (_) {}
+    } catch (_) {
+    } finally {
+      --_hookDepth;
+    }
   }
 
   // The context's own event dispatch, through the overridable logEvent and

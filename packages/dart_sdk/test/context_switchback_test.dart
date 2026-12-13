@@ -2112,6 +2112,38 @@ void main() {
     });
   }
 
+  // A getAssignment override reading another switchback before super, with
+  // the clock crossing a boundary between the lookup's reading and the
+  // nested read: each resolves, and is exposed, in its own period.
+  test('aReadBeforeSuperAcrossABoundaryKeepsBothPeriods', () async {
+    late _HookingContext hooked;
+    await h.create(dataOf([sb(2, hour), switchback(2, 'exp_other', 2, hour)]),
+        subclass: (clock, config, data, provider, publisher, logger) => hooked =
+            _HookingContext(clock, config, data, provider, publisher, logger,
+                hookIn: 'getAssignment'));
+    expect(expected2Arms[0], isNot(expected2Arms[1]));
+    int? nestedVariant;
+    var fired = false;
+    hooked.onLookup = (ctx) {
+      if (fired) {
+        return;
+      }
+      fired = true;
+      h.clock.now = anchor + hour;
+      nestedVariant = ctx.getTreatment('exp_other');
+    };
+    h.clock.now = anchor + hour - 1;
+    expect(hooked.getVariableValue('sb.arm', -1), expected2Arms[0]);
+    expect(nestedVariant, expected2Arms[1]);
+    // The override's own getTreatment reads twice; the first read of each
+    // experiment carries its period.
+    final published = await h.publishExposures(hooked);
+    expect(published.firstWhere((e) => e.name == 'exp_other'),
+        exposure(2, 'exp_other', expected2Arms[1], anchor + hour));
+    expect(published.firstWhere((e) => e.name == 'exp_sb'),
+        exposure(1, 'exp_sb', expected2Arms[0], anchor + hour - 1));
+  });
+
   // A variable lookup nested in another lookup's candidate (a getAssignment
   // override reading another key before super) leaves the candidate the
   // enclosing lookup's reading.
@@ -2137,6 +2169,57 @@ void main() {
     h.clock.nextRead = anchor + 10;
     expect(hooked.peekVariableValue('sb.arm', -1), expected2Arms[0]);
   });
+
+  // An override that calls the public logEvent, or reads inside a checkReady
+  // override, between its own reads: the logger's or checkReady's read is
+  // nested and never supplies the variables.
+  for (final via in ['public logEvent', 'checkReady']) {
+    test(
+        'aReadFrom${via == 'checkReady' ? 'CheckReady' : 'APublicLogEvent'}'
+        'NeverSuppliesTheVariables', () async {
+      late _HookingContext hooked;
+      await h.create(dataOf([sb(2, hour)]),
+          subclass: (clock, config, data, provider, publisher, logger) =>
+              hooked = _HookingContext(
+                  clock, config, data, provider, publisher, logger,
+                  hookIn: via == 'checkReady' ? 'checkReady' : 'between'));
+      h.clock.now = anchor + hour + 10;
+      expect(expected2Arms[1], 1);
+      void readAnotherArm1(Context ctx) {
+        final reconfigured = sb(2, hour)..iteration = 2;
+        reconfigured.variants[1] =
+            ExperimentVariant(name: 'B', config: '{"sb.arm":99}');
+        ctx.setData(dataOf([reconfigured]));
+        ctx.setCustomAssignment('exp_sb', 1);
+        expect(ctx.getTreatment('exp_sb'), 1);
+        ctx.setCustomAssignment('exp_sb', 0);
+      }
+
+      var fired = false;
+      if (via == 'checkReady') {
+        hooked.onLookup = (ctx) {
+          if (fired || !hooked.secondRead) {
+            return;
+          }
+          fired = true;
+          readAnotherArm1(ctx);
+        };
+      } else {
+        h.capture.onEvent = (ctx, type, data) {
+          if (fired || type != EventType.goal) {
+            return;
+          }
+          fired = true;
+          readAnotherArm1(ctx);
+        };
+        hooked.onLookup = (ctx) => ctx.logEvent(EventType.goal, null);
+      }
+      final treatment = exposedTreatmentWithVariables(hooked, 'exp_sb');
+      expect(fired, isTrue);
+      expect(treatment.key, 1);
+      expect(treatment.value, {'sb.arm': 1});
+    });
+  }
 
   // A subclass that overrides getAssignment decides variable reads too, for
   // a switchback as for a unit experiment.
@@ -2314,6 +2397,9 @@ class _HookingContext extends Context {
     _reading = true;
     try {
       final int first = super.getTreatment(experimentName);
+      if (hookIn == 'between') {
+        onLookup?.call(this);
+      }
       setCustomAssignment(experimentName, 0);
       secondRead = true;
       super.getTreatment(experimentName);
@@ -2322,6 +2408,14 @@ class _HookingContext extends Context {
       secondRead = false;
       _reading = false;
     }
+  }
+
+  @override
+  void checkReady(bool expectNotClosed) {
+    if (hookIn == 'checkReady') {
+      onLookup?.call(this);
+    }
+    super.checkReady(expectNotClosed);
   }
 
   @override

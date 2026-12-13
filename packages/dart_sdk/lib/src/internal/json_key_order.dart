@@ -277,7 +277,6 @@ class _Frame {
   final Object? step;
   final bool isObject;
   int index = 0;
-  // Insertion ordered, so a repeated key keeps its first position.
   Set<String>? clusterKeys;
 }
 

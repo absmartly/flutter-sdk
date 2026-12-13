@@ -356,7 +356,6 @@ void main() {
       final context = await harness.create(dataOf([sb, twin]),
           units: {storeType: 's1', device: 'device-$u'},
           clusterAttribute: false);
-      // Only the device unit has a value, so it serves.
       context.setAttribute('geo', {'city': 'Porto'});
       context.getTreatment('exp_unit');
       final bool twinEligible = harness.capture.exposures[0].eligible;

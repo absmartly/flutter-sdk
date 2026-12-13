@@ -125,13 +125,21 @@ void main() {
   });
 
   // A repeated key keeps its first position, as JavaScript and Dart maps do.
+  // The integer-like key comes second, so the web's own order differs and
+  // only a recovered order passes.
   test('a repeated unit type keeps its first position', () {
-    final payload = '{"experiments":['
-        '${experiment(1, '{"2":"a","store_id":"b","2":"c"}')}'
-        ']}';
-    expect(decodedOrders(payload), [
-      ['2', 'store_id']
-    ]);
+    for (final clusters in [
+      '{"store_id":"a","2":"b","store_id":"c"}',
+      '{"store_id":"a","2":"b","2":"c"}',
+    ]) {
+      final payload = '{"experiments":[${experiment(1, clusters)}]}';
+      expect(
+          decodedOrders(payload),
+          [
+            ['store_id', '2']
+          ],
+          reason: clusters);
+    }
   });
 
   // Only a payload whose cluster map has an integer-like unit type name is
