@@ -2337,6 +2337,44 @@ void main() {
     });
   }
 
+  test('a logger on another context never supplies the variables', () async {
+    final otherHarness = Harness();
+    final other = await otherHarness.create(dataOf([sb(2, hour)]));
+    final original = sb(2, hour);
+    late _HookingContext hooked;
+    await h.create(dataOf([original]),
+        subclass: (clock, config, data, provider, publisher, logger) => hooked =
+            _HookingContext(clock, config, data, provider, publisher, logger,
+                thenCall: 'other context'));
+    h.clock.now = anchor + hour + 10;
+    expect(expected2Arms[1], 1);
+
+    MapEntry<int, Map<String, dynamic>>? loggerRead;
+    otherHarness.capture.onEvent = (_, type, __) {
+      if (type != EventType.goal) {
+        return;
+      }
+      final reconfigured = sb(2, hour)..iteration = 2;
+      reconfigured.variants[1] =
+          ExperimentVariant(name: 'B', config: '{"sb.arm":99}');
+      hooked.setData(dataOf([reconfigured]));
+      try {
+        final variant = hooked.getTreatment('exp_sb');
+        loggerRead =
+            MapEntry(variant, hooked.getAssignment('exp_sb').variables);
+      } finally {
+        hooked.setData(dataOf([original]));
+      }
+    };
+    hooked.afterCall = () => other.track('goal', null);
+
+    final treatment = exposedTreatmentWithVariables(hooked, 'exp_sb');
+    expect(loggerRead?.key, 1);
+    expect(loggerRead?.value, {'sb.arm': 99});
+    expect(treatment.key, 1);
+    expect(treatment.value, {'sb.arm': 1});
+  });
+
   // An Assignment a getAssignment override returns may compute its variant
   // (a getter). It is read within the treatment read, so a read the getter
   // makes is nested and never supplies the returned treatment's variables.
@@ -2672,6 +2710,9 @@ class _HookingContext extends Context {
         calling = true;
         try {
           switch (thenCall) {
+            case 'other context':
+              afterCall?.call();
+              break;
             case 'getAssignment':
               getAssignment(experimentName);
               break;

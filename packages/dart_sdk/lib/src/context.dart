@@ -100,7 +100,7 @@ class Context {
     // The callbacks run one level deeper too: a future completed
     // synchronously may run them inside a capture.
     dataFuture.future.then((data) {
-      _guard.depth++;
+      _guard.enter();
       try {
         // As in 2.1, ready carries the fetched data, even when a setData
         // override installs something else; a refresh that won carries its
@@ -117,10 +117,10 @@ class Context {
           setTimeout();
         }
       } finally {
-        _guard.depth--;
+        _guard.leave();
       }
     }).catchError((exception) {
-      _guard.depth++;
+      _guard.enter();
       try {
         if (!_refreshInstalled) {
           setDataFailed(exception);
@@ -128,7 +128,7 @@ class Context {
         _completeReady();
         _logError(exception);
       } finally {
-        _guard.depth--;
+        _guard.leave();
       }
     });
   }
@@ -159,12 +159,12 @@ class Context {
 
   Future<Context> waitUntilReady() async {
     final Completer<void>? ready = readyFuture_;
-    _guard.depth++;
+    _guard.enter();
     final bool readyNow;
     try {
       readyNow = isReady();
     } finally {
-      _guard.depth--;
+      _guard.leave();
     }
     if (readyNow || ready == null) {
       return Future.value(this);
@@ -176,25 +176,25 @@ class Context {
   }
 
   List<String> getExperiments() {
-    _guard.depth++;
+    _guard.enter();
     try {
       checkReady(true);
 
       return List.generate(
           data_!.experiments.length, (index) => data_!.experiments[index].name);
     } finally {
-      _guard.depth--;
+      _guard.leave();
     }
   }
 
   ContextData getData() {
-    _guard.depth++;
+    _guard.enter();
     try {
       checkReady(true);
 
       return data_!;
     } finally {
-      _guard.depth--;
+      _guard.leave();
     }
   }
 
@@ -207,24 +207,24 @@ class Context {
   }
 
   void setOverrides(Map<String, int> overrides) {
-    _guard.depth++;
+    _guard.enter();
     try {
       for (final entry in overrides.entries) {
         setOverride(entry.key, entry.value);
       }
     } finally {
-      _guard.depth--;
+      _guard.leave();
     }
   }
 
   void setCustomAssignment(String experimentName, int variant) {
-    _guard.depth++;
+    _guard.enter();
     try {
       checkNotClosed();
 
       cassignments_[experimentName] = variant;
     } finally {
-      _guard.depth--;
+      _guard.leave();
     }
   }
 
@@ -233,13 +233,13 @@ class Context {
   }
 
   void setCustomAssignments(Map<String, int> customAssignments) {
-    _guard.depth++;
+    _guard.enter();
     try {
       for (final entry in customAssignments.entries) {
         setCustomAssignment(entry.key, entry.value);
       }
     } finally {
-      _guard.depth--;
+      _guard.leave();
     }
   }
 
@@ -252,7 +252,7 @@ class Context {
   /// Sets the UID of [unitType]. [uid] is a [String] or a [num]; a number
   /// keeps its type for hashing (JS context.ts unit()).
   void setUnit(final String unitType, covariant final Object uid) {
-    _guard.depth++;
+    _guard.enter();
     try {
       checkNotClosed();
 
@@ -276,7 +276,7 @@ class Context {
 
       _invalidateAssignmentsPinnedWithMissingUnit(unitType);
     } finally {
-      _guard.depth--;
+      _guard.leave();
     }
   }
 
@@ -312,13 +312,13 @@ class Context {
       setUnitValue(units_, unitType, uid);
 
   void setUnits(Map<String, String> units) {
-    _guard.depth++;
+    _guard.enter();
     try {
       for (final entry in units.entries) {
         setUnit(entry.key, entry.value);
       }
     } finally {
-      _guard.depth--;
+      _guard.leave();
     }
   }
 
@@ -334,7 +334,7 @@ class Context {
   }
 
   void setAttribute(String name, dynamic value) {
-    _guard.depth++;
+    _guard.enter();
     try {
       checkNotClosed();
 
@@ -342,7 +342,7 @@ class Context {
           .add(Attribute(name: name, value: value, setAt: clock_.millis()));
       _attrsSeq++;
     } finally {
-      _guard.depth--;
+      _guard.leave();
     }
   }
 
@@ -356,13 +356,13 @@ class Context {
   }
 
   void setAttributes(final Map<String, dynamic> attributes) {
-    _guard.depth++;
+    _guard.enter();
     try {
       for (final entry in attributes.entries) {
         setAttribute(entry.key, entry.value);
       }
     } finally {
-      _guard.depth--;
+      _guard.leave();
     }
   }
 
@@ -373,8 +373,8 @@ class Context {
     // variables.
     final _Guard guard = _guard;
     final _Capture? capture = guard.capture;
-    final bool direct = capture != null && guard.depth == capture.depth;
-    _guard.depth++;
+    final bool direct = capture != null && _sdkCallDepth == capture.depth;
+    _guard.enter();
     final int variant;
     try {
       checkReady(true);
@@ -382,8 +382,7 @@ class Context {
       final int? resolvedAt;
       final int outerDepth = guard.frameDepth;
       final int outerStart = guard.frameStart;
-      guard.frameDepth = guard.depth;
-      guard.frameStart = guard._length;
+      guard.open(guard.depth);
       try {
         assignment = getAssignment(experimentName);
         resolvedAt = guard.take(assignment);
@@ -398,10 +397,10 @@ class Context {
       // Read here too, at the depth of this call, in case an Assignment a
       // subclass returns computes them.
       if (direct && capture.name == experimentName) {
-        capture.reads.add(MapEntry(variant, assignment.variables));
+        capture.variablesByVariant[variant] = assignment.variables;
       }
     } finally {
-      _guard.depth--;
+      _guard.leave();
     }
 
     return variant;
@@ -517,18 +516,18 @@ class Context {
   }
 
   int peekTreatment(final String experimentName) {
-    _guard.depth++;
+    _guard.enter();
     try {
       checkReady(true);
 
       return getAssignment(experimentName).variant;
     } finally {
-      _guard.depth--;
+      _guard.leave();
     }
   }
 
   Map<String, List<String>> getVariableKeys() {
-    _guard.depth++;
+    _guard.enter();
     try {
       checkReady(true);
 
@@ -542,12 +541,12 @@ class Context {
       });
       return variableKeys;
     } finally {
-      _guard.depth--;
+      _guard.leave();
     }
   }
 
   dynamic getVariableValue(final String key, final dynamic defaultValue) {
-    _guard.depth++;
+    _guard.enter();
     try {
       checkReady(true);
 
@@ -559,8 +558,7 @@ class Context {
       int? resolvedAt;
       final int outerDepth = guard.frameDepth;
       final int outerStart = guard.frameStart;
-      guard.frameDepth = guard.depth;
-      guard.frameStart = guard._length;
+      guard.open(guard.depth);
       try {
         assignment = getVariableAssignment(key);
         if (assignment != null) {
@@ -582,12 +580,12 @@ class Context {
       }
       return defaultValue;
     } finally {
-      _guard.depth--;
+      _guard.leave();
     }
   }
 
   dynamic peekVariableValue(final String key, final dynamic defaultValue) {
-    _guard.depth++;
+    _guard.enter();
     try {
       checkReady(true);
 
@@ -602,12 +600,12 @@ class Context {
       }
       return defaultValue;
     } finally {
-      _guard.depth--;
+      _guard.leave();
     }
   }
 
   void track(final String goalName, final Map<String, dynamic>? properties) {
-    _guard.depth++;
+    _guard.enter();
     try {
       checkNotClosed();
 
@@ -624,18 +622,18 @@ class Context {
 
       setTimeout();
     } finally {
-      _guard.depth--;
+      _guard.leave();
     }
   }
 
   Future<void> publish() {
-    _guard.depth++;
+    _guard.enter();
     try {
       checkNotClosed();
 
       return flush();
     } finally {
-      _guard.depth--;
+      _guard.leave();
     }
   }
 
@@ -644,11 +642,11 @@ class Context {
   }
 
   Future<void> refresh() {
-    _guard.depth++;
+    _guard.enter();
     try {
       return _refresh();
     } finally {
-      _guard.depth--;
+      _guard.leave();
     }
   }
 
@@ -683,7 +681,7 @@ class Context {
         // Run one level deeper: a provider's future completed synchronously
         // may run this inside a capture.
         dataProvider_.getContextData().future.then((data) {
-          _guard.depth++;
+          _guard.enter();
           try {
             // The initial load failed while this refresh was in flight: a
             // failed context stays failed, as a refresh started after the
@@ -722,14 +720,14 @@ class Context {
               setTimeout();
             }
           } finally {
-            _guard.depth--;
+            _guard.leave();
           }
         }, onError: (error) {
-          _guard.depth++;
+          _guard.enter();
           try {
             fail(error);
           } finally {
-            _guard.depth--;
+            _guard.leave();
           }
         });
       } catch (error) {
@@ -759,7 +757,7 @@ class Context {
   /// does not mean [isClosed]. That future may be ignored without raising an
   /// unhandled error; a caller that awaits it still sees the failure.
   Future<void> close() {
-    _guard.depth++;
+    _guard.enter();
     try {
       if (closed_) {
         return Future.value();
@@ -839,7 +837,7 @@ class Context {
       sent.then((_) {}, onError: (_) {});
       return sent;
     } finally {
-      _guard.depth--;
+      _guard.leave();
     }
   }
 
@@ -856,11 +854,11 @@ class Context {
   // keep the call running. Inside the publisher, sends at once, since the
   // pending publish may itself wait for this one.
   Future<void> flush() {
-    _guard.depth++;
+    _guard.enter();
     try {
       return _flush(true);
     } finally {
-      _guard.depth--;
+      _guard.leave();
     }
   }
 
@@ -985,7 +983,7 @@ class Context {
   }
 
   void checkReady(final bool expectNotClosed) {
-    _guard.depth++;
+    _guard.enter();
     try {
       if (!isReady()) {
         throw Exception("ABSmartly Context is not yet ready");
@@ -993,7 +991,7 @@ class Context {
         checkNotClosed();
       }
     } finally {
-      _guard.depth--;
+      _guard.leave();
     }
   }
 
@@ -1142,10 +1140,10 @@ class Context {
         }
       }
     }
-    if (latest.isEmpty) {
+    final Iterator<Attribute> candidates = latest.values.iterator;
+    if (!candidates.moveNext()) {
       return null;
     }
-    final Iterator<Attribute> candidates = latest.values.iterator..moveNext();
     final String? key = SwitchbackClusterKeys.normalize(
         path.resolveAttribute(candidates.current.value));
     while (candidates.moveNext()) {
@@ -1297,8 +1295,6 @@ class Context {
     assignment._ruleVariant = rule?.variant;
     assignment._isRuleMissingUnit = rule?.isMissingUnit ?? false;
     if (rule != null) {
-      // Recorded like a unit experiment's rule win: ruleOverride set, not
-      // "assigned".
       assignment.assigned = false;
       assignment._ruleOverride = true;
       assignment.variant = rule.variant;
@@ -1313,8 +1309,6 @@ class Context {
       }
     }
     if (data.audienceStrict && assignment.audienceMismatch) {
-      // Recorded like a unit experiment's strict mismatch: control,
-      // audienceMismatch, not "assigned".
       assignment.assigned = false;
       return;
     }
@@ -1578,7 +1572,7 @@ class Context {
     // applies to a warm slot too.
     final _Guard guard = _guard;
     final int depth = guard.depth;
-    _guard.depth++;
+    _guard.enter();
     try {
       final ExperimentVariables? experiment = getExperiment(experimentName);
       Assignment? rejected;
@@ -1598,7 +1592,7 @@ class Context {
       guard.record(depth, assignment, assignment._resolvedAt);
       return assignment;
     } finally {
-      _guard.depth--;
+      _guard.leave();
     }
   }
 
@@ -1869,7 +1863,7 @@ class Context {
 
   Assignment? getVariableAssignment(final String key) {
     final int depth = _guard.depth;
-    _guard.depth++;
+    _guard.enter();
     try {
       final List<ExperimentVariables>? keyExperimentVariables =
           getVariableExperiments(key);
@@ -1893,7 +1887,7 @@ class Context {
       }
       return null;
     } finally {
-      _guard.depth--;
+      _guard.leave();
     }
   }
 
@@ -1912,8 +1906,7 @@ class Context {
     final _Guard guard = _guard;
     final int outerFrameDepth = guard.frameDepth;
     final int outerFrameStart = guard.frameStart;
-    guard.frameDepth = _lookupDepth;
-    guard.frameStart = guard._length;
+    guard.open(_lookupDepth);
     try {
       final Assignment assignment = getAssignment(experimentName);
       _lookupAt = guard.take(assignment);
@@ -1997,7 +1990,7 @@ class Context {
   }
 
   void setTimeout() {
-    _guard.depth++;
+    _guard.enter();
     try {
       if (isReady() && publishDelay_ >= 0) {
         timeout_ ??= Timer(Duration(milliseconds: publishDelay_), () {
@@ -2007,7 +2000,7 @@ class Context {
         });
       }
     } finally {
-      _guard.depth--;
+      _guard.leave();
     }
   }
 
@@ -2019,7 +2012,7 @@ class Context {
   }
 
   void setRefreshTimer() {
-    _guard.depth++;
+    _guard.enter();
     try {
       if ((refreshInterval_ > 0) &&
           (refreshTimer_ == null) &&
@@ -2038,7 +2031,7 @@ class Context {
         });
       }
     } finally {
-      _guard.depth--;
+      _guard.leave();
     }
   }
 
@@ -2050,7 +2043,7 @@ class Context {
   }
 
   void setData(final ContextData data) {
-    _guard.depth++;
+    _guard.enter();
     try {
       final Map<String, ExperimentVariables> index = {};
       final Map<String, List<ExperimentVariables>> indexVariables = {};
@@ -2171,7 +2164,7 @@ class Context {
 
       setRefreshTimer();
     } finally {
-      _guard.depth--;
+      _guard.leave();
     }
   }
 
@@ -2201,12 +2194,12 @@ class Context {
   // _logEvent/_logError swallow observer exceptions).
   void logEvent(EventType event, dynamic data) {
     // A read the logger makes is nested too, whoever called logEvent.
-    _guard.depth++;
+    _guard.enter();
     try {
       eventLogger_?.handleEvent(this, event, data);
     } catch (_) {
     } finally {
-      _guard.depth--;
+      _guard.leave();
     }
   }
 
@@ -2215,29 +2208,29 @@ class Context {
   // super, or the configured logger's) are nested, so they never supply the
   // variables of an exposedTreatmentWithVariables in progress.
   void _logEvent(final EventType event, final dynamic data) {
-    _guard.depth++;
+    _guard.enter();
     try {
       logEvent(event, data);
     } finally {
-      _guard.depth--;
+      _guard.leave();
     }
   }
 
   void _logError(final dynamic error) {
-    _guard.depth++;
+    _guard.enter();
     try {
       logError(error);
     } finally {
-      _guard.depth--;
+      _guard.leave();
     }
   }
 
   void logError(error) {
-    _guard.depth++;
+    _guard.enter();
     try {
       logEvent(EventType.error, error);
     } finally {
-      _guard.depth--;
+      _guard.leave();
     }
   }
 
@@ -2681,16 +2674,16 @@ MapEntry<int, Map<String, dynamic>> exposedTreatmentWithVariables(
     final Context context, final String experimentName) {
   final _Guard guard = _guardOf(context);
   final _Capture? outer = guard.capture;
-  final _Capture capture = _Capture(experimentName, guard.depth);
+  final _Capture capture = _Capture(experimentName, _sdkCallDepth);
   guard.capture = capture;
   try {
     final int variant = context.getTreatment(experimentName);
     // The variables of a read that resolved the variant returned, so the pair
     // is consistent however many reads an override or a logger makes.
-    final MapEntry<int, Map<String, dynamic>>? resolved =
-        capture.reads.lastWhereOrNull((read) => read.key == variant);
-    return resolved ??
-        MapEntry(variant, context.getAssignment(experimentName).variables);
+    return MapEntry(
+        variant,
+        capture.variablesByVariant[variant] ??
+            context.getAssignment(experimentName).variables);
   } finally {
     guard.capture = outer;
   }
@@ -2703,21 +2696,29 @@ class _Capture {
 
   final String name;
   final int depth;
-  final List<MapEntry<int, Map<String, dynamic>>> reads = [];
+  final Map<int, Map<String, dynamic>> variablesByVariant = {};
 }
 
-// The capture state of one context, kept outside the object so the SDK's
-// extensions work on any Context, including a class that implements it in
-// another library (where entering and leaving are harmless bookkeeping).
-// [depth] counts the SDK calls running on it: every public method that can
-// reach code a subclass or a callback supplies (overridden methods, the
-// event logger, the publisher, the data provider) runs one level deeper, so
-// only a getTreatment made directly by the caller of
-// exposedTreatmentWithVariables is at its capture depth and supplies its
-// variables.
+// A documented hook can read a different context, so pairing tracks the
+// synchronous SDK stack across contexts. Timestamp frames still use local
+// depth, and a nested pairing call starts at its own stack depth.
+int _sdkCallDepth = 0;
+
+// Identity-keyed state also works with external Context implementations.
 class _Guard {
   int depth = 0;
   _Capture? capture;
+
+  void enter() {
+    ++depth;
+    ++_sdkCallDepth;
+  }
+
+  void leave() {
+    --depth;
+    --_sdkCallDepth;
+  }
+
   // The assignments the SDK's getAssignment (or getVariableAssignment)
   // returned, with their clock readings, while a read that exposes one has a
   // frame open at the depth they were called at. That read takes the first
@@ -2735,6 +2736,11 @@ class _Guard {
   int _length = 0;
   final List<Assignment?> _resolvedOf = [];
   final List<int> _resolvedAt = [];
+
+  void open(final int depth) {
+    frameDepth = depth;
+    frameStart = _length;
+  }
 
   void record(final int depth, final Assignment assignment, final int at) {
     if (depth != frameDepth) {
@@ -2779,6 +2785,6 @@ final Expando<_Guard> _guards = Expando<_Guard>();
 
 _Guard _guardOf(final Context context) => _guards[context] ??= _Guard();
 
-void _enter(final Context context) => ++_guardOf(context).depth;
+void _enter(final Context context) => _guardOf(context).enter();
 
-void _leave(final Context context) => --_guardOf(context).depth;
+void _leave(final Context context) => _guardOf(context).leave();
