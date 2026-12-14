@@ -60,6 +60,17 @@ class _ExternalAssignmentContext extends Context {
 }
 
 void main() {
+  test('refresh retains an external overridden cached assignment', () async {
+    final h = Harness();
+    final context = await h.create(dataOf([asUnit(sb(2, hour))]));
+    final assignment = _ExternalAssignment()..overridden = true;
+    context.assignmentCache_['exp_sb'] = assignment;
+
+    await h.refreshTo(context, [asUnit(sb(2, hour))]);
+
+    expect(context.assignmentCache_['exp_sb'], same(assignment));
+  });
+
   for (final switchback in [false, true]) {
     test(
         'reads return an external, already-exposed assignment '

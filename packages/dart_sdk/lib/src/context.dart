@@ -1678,7 +1678,7 @@ class Context {
     // under; a replaced or reinstalled grid exposes its fallback afresh.
     if (filtered &&
         cached != null &&
-        cached._filteredGeneration != installed!._switchbackGeneration) {
+        _filteredGenerations[cached] != installed!._switchbackGeneration) {
       assignmentCache_.remove(cacheKey);
       cached = null;
     }
@@ -1695,7 +1695,7 @@ class Context {
     assignment.eligible = true;
     assignment._resolvedAt = now ?? 0;
     if (filtered) {
-      assignment._filteredGeneration = installed!._switchbackGeneration;
+      _filteredGenerations[assignment] = installed!._switchbackGeneration;
     }
     // Within one period slot the serving unit and cluster key are read once:
     // a slot replaced in the same epoch, e.g. after setAttribute changed the
@@ -2226,7 +2226,7 @@ class Context {
       assignmentCache_.removeWhere((experimentName, assignment) {
         // Switchback slots are revalidated on their next resolution, which
         // keeps a slot's cluster key when only its traffic or rules changed.
-        if (assignment._filteredGeneration != null) {
+        if (_filteredGenerations[assignment] != null) {
           final ExperimentVariables? installed = index[assignment.name];
           return installed == null || !installed._switchback;
         }
@@ -2667,9 +2667,6 @@ class Assignment {
   // The clock reading of the latest resolution that returned this switchback
   // slot; its exposure is stamped with it.
   int _resolvedAt = 0;
-  // Set on the fallback a filtered lookup resolved for an installed
-  // switchback: that switchback's generation.
-  int? _filteredGeneration;
 }
 
 /// How a cached switchback slot resolved; see [switchbackResolutionForTest].
@@ -2846,6 +2843,10 @@ class _Guard {
     frameStart = outerStart;
   }
 }
+
+// Only SDK-created filtered fallbacks carry a generation. The public cache
+// can also contain assignments implemented outside this library.
+final Expando<int> _filteredGenerations = Expando<int>();
 
 final Expando<_Guard> _guards = Expando<_Guard>();
 
