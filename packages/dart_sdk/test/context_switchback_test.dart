@@ -2408,6 +2408,38 @@ void main() {
     expect(treatment.value, {'sb.arm': 1});
   });
 
+  // A getAssignment override that peeks the same experiment after super, at
+  // a later reading in the same period: the exposure keeps the reading of
+  // the read that exposes it, for a variable read and a treatment read.
+  for (final read in ['getVariableValue', 'getTreatment']) {
+    test('aPeekAfterSuperKeepsTheExposingReadsInstant ($read)', () async {
+      late _HookingContext hooked;
+      await h.create(dataOf([sb(2, hour)]),
+          subclass: (clock, config, data, provider, publisher, logger) =>
+              hooked = _HookingContext(
+                  clock, config, data, provider, publisher, logger,
+                  peekAfterSuper: true));
+      var peeked = false;
+      hooked.afterSuper = (ctx) {
+        if (peeked) {
+          return;
+        }
+        peeked = true;
+        h.clock.now = anchor + 10;
+        ctx.peekTreatment('exp_sb');
+      };
+      h.clock.now = anchor + 5;
+      if (read == 'getVariableValue') {
+        hooked.getVariableValue('sb.arm', -1);
+      } else {
+        hooked.getTreatment('exp_sb');
+      }
+      expect(peeked, isTrue);
+      expect(await h.publishExposures(hooked),
+          [exposure(1, 'exp_sb', expected2Arms[0], anchor + 5)]);
+    });
+  }
+
   // A subclass that overrides getAssignment decides variable reads too, for
   // a switchback as for a unit experiment.
   for (final switchback in [false, true]) {
@@ -2450,6 +2482,18 @@ void main() {
       expect(context.getPendingCount(), 0);
     });
   }
+
+  // On the VM an int is a Java long: the largest one is a servable period.
+  test('aPeriodOfTheLargestLongIsServable', () async {
+    if (identical(0, 0.0)) {
+      return; // The web has no such int.
+    }
+    final context = await h.create(
+        dataOf([sb(2, hour)..switchbackPeriodMs = (1 << 62) - 1 + (1 << 62)]));
+    h.clock.now = anchor + 10;
+    expect(context.getTreatment('exp_sb'), expected2Arms[0]);
+    expect(context.getPendingCount(), 1);
+  });
 
   // A customer Experiment whose noSuchMethod returns normally: its switchback
   // fields live in the SDK's per-object storage, and the context serves it as
@@ -2559,7 +2603,8 @@ class _HookingContext extends Context {
       ContextEventLogger logger,
       {this.hookIn,
       this.thenPeek,
-      this.thenCall})
+      this.thenCall,
+      this.peekAfterSuper = false})
       : super(
             clock,
             config,
@@ -2579,6 +2624,10 @@ class _HookingContext extends Context {
   // After its first read, getTreatment calls this SDK method instead.
   final String? thenCall;
   bool calling = false;
+  // getAssignment calls [afterSuper] after super, before returning, and
+  // getTreatment reads once.
+  final bool peekAfterSuper;
+  void Function(Context context)? afterSuper;
   void Function()? afterCall;
   void Function(Context context)? onLookup;
   bool secondRead = false;
@@ -2588,7 +2637,7 @@ class _HookingContext extends Context {
 
   @override
   int getTreatment(String experimentName) {
-    if (_reading) {
+    if (_reading || peekAfterSuper) {
       return super.getTreatment(experimentName);
     }
     _reading = true;
@@ -2744,6 +2793,9 @@ class _HookingContext extends Context {
       onLookup?.call(this);
     }
     final Assignment assignment = super.getAssignment(experimentName);
+    if (peekAfterSuper) {
+      afterSuper?.call(this);
+    }
     return hookIn == 'Assignment.variant'
         ? _ComputingAssignment(assignment, () => onLookup?.call(this))
         : assignment;

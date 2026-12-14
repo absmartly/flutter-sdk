@@ -63,15 +63,35 @@ void main() {
 
     // A non-string path is kept in its text form when it is a scalar (as
     // Java's decoder reads it) and makes the map unreadable otherwise; a
-    // non-string allow-list entry is kept in its text form, so it never
-    // widens to "every value".
+    // non-string allow-list entry is kept, in its text form when it is a
+    // scalar and as a value no key equals otherwise, so it never widens to
+    // "every value".
     final paths = Experiment.fromMap(experimentMap()
       ..addAll({
         'switchbackClusters': {'a': 1, 'b': null, 'c': {}},
-        'switchbackClusterValues': ['x', 3, null]
+        'switchbackClusterValues': [
+          'x',
+          3,
+          null,
+          ['y'],
+          {'z': 1}
+        ]
       }));
     expect(paths.switchbackClusters, {'a': '1', 'b': null, 'c': null});
-    expect(paths.switchbackClusterValues, ['x', '3', 'null']);
+    expect(paths.switchbackClusterValues, ['x', '3', 'null', '', '']);
+
+    // However deeply an entry nests, it is not stringified.
+    dynamic deep = 'x';
+    for (int i = 0; i < 30000; ++i) {
+      deep = [deep];
+    }
+    expect(
+        Experiment.fromMap(experimentMap()
+              ..addAll({
+                'switchbackClusterValues': [deep]
+              }))
+            .switchbackClusterValues,
+        ['']);
   });
 
   // An overflowing JSON number decodes to infinity, which the web also

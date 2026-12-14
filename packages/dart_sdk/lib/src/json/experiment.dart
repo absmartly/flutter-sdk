@@ -517,14 +517,21 @@ class _SwitchbackFields {
     return Map.unmodifiable(clusters);
   }
 
-  // A non-string entry is kept in its text form rather than dropped, so a
-  // malformed allow-list never widens into "every value".
+  // A non-string entry is kept rather than dropped, so a malformed
+  // allow-list never widens into "every value": a scalar in its text form,
+  // anything else (not stringified, however deeply nested) as '', which no
+  // cluster key equals.
   static List<String>? _parseClusterValues(final dynamic value) {
     if (value is! List) {
       return null;
     }
     return List.unmodifiable([
-      for (final element in value) element is String ? element : '$element'
+      for (final element in value)
+        element is String
+            ? element
+            : (element == null || element is num || element is bool)
+                ? '$element'
+                : ''
     ]);
   }
 

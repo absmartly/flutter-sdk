@@ -325,12 +325,31 @@ void main() {
   });
 
   // No context unit of any linked type: the experiment does not apply;
-  // unitType is never used.
+  // unitType is never used. Absent, not served ineligible: unassigned, and a
+  // variable read gets its default.
   test('noLinkedUnitIsAbsent', () async {
     expectSilentControl(
         await serve(
             experiment(twoSources), {user: 'u1'}, {'store_city': 'Lisboa'}),
         'no linked unit');
+    final harness = Harness();
+    final context = await harness.create(
+        dataOf([
+          experiment(twoSources)
+            ..variants = [
+              for (int i = 0; i < arms; ++i)
+                ExperimentVariant(name: '$i', config: '{"sb.arm":$i}')
+            ]
+        ]),
+        units: {user: 'u1'},
+        attributes: {'store_city': 'Lisboa'},
+        clusterAttribute: false);
+    for (int p = 0; p < periods; ++p) {
+      harness.clock.now = anchor + p * hour + 1;
+      expect(context.peekVariableValue('sb.arm', -1), -1, reason: 'period $p');
+      expect(context.getAssignment('exp_sb').assigned, isFalse,
+          reason: 'period $p');
+    }
   });
 
   // Traffic eligibility is sticky on the serving unit's hash: it equals that

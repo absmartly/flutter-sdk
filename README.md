@@ -450,6 +450,8 @@ TreatmentBuilder(
 )
 ```
 
+`variant` and `variables` come from the same resolution, so they never span a switchback period boundary. On a custom `Context` whose `getTreatment` override reads more than once, the pair comes from one of the override's own direct reads, never from a read made in the SDK's callbacks or the context's own overridden methods (event logger, publisher, data provider, overridden `Context` methods). Code inside objects your app passes to public SDK methods (`Assignment` getters, overridden field accessors, `experimentMatches` arguments) is outside that guarantee; the Java SDK makes no pairing guarantee at all.
+
 ### TreatmentSwitch Widget
 
 The `TreatmentSwitch` widget works with `TreatmentVariant` children, similar to a switch statement. Variants can be specified as integers or letters (`'A'`, `'B'`, `'C'`).

@@ -100,7 +100,7 @@ class Context {
     // The callbacks run one level deeper too: a future completed
     // synchronously may run them inside a capture.
     dataFuture.future.then((data) {
-      ++_hookDepth;
+      _enter(this);
       try {
         // As in 2.1, ready carries the fetched data, even when a setData
         // override installs something else; a refresh that won carries its
@@ -117,10 +117,10 @@ class Context {
           setTimeout();
         }
       } finally {
-        --_hookDepth;
+        _leave(this);
       }
     }).catchError((exception) {
-      ++_hookDepth;
+      _enter(this);
       try {
         if (!_refreshInstalled) {
           setDataFailed(exception);
@@ -128,7 +128,7 @@ class Context {
         _completeReady();
         _logError(exception);
       } finally {
-        --_hookDepth;
+        _leave(this);
       }
     });
   }
@@ -159,12 +159,12 @@ class Context {
 
   Future<Context> waitUntilReady() async {
     final Completer<void>? ready = readyFuture_;
-    ++_hookDepth;
+    _enter(this);
     final bool readyNow;
     try {
       readyNow = isReady();
     } finally {
-      --_hookDepth;
+      _leave(this);
     }
     if (readyNow || ready == null) {
       return Future.value(this);
@@ -176,25 +176,25 @@ class Context {
   }
 
   List<String> getExperiments() {
-    ++_hookDepth;
+    _enter(this);
     try {
       checkReady(true);
 
       return List.generate(
           data_!.experiments.length, (index) => data_!.experiments[index].name);
     } finally {
-      --_hookDepth;
+      _leave(this);
     }
   }
 
   ContextData getData() {
-    ++_hookDepth;
+    _enter(this);
     try {
       checkReady(true);
 
       return data_!;
     } finally {
-      --_hookDepth;
+      _leave(this);
     }
   }
 
@@ -207,24 +207,24 @@ class Context {
   }
 
   void setOverrides(Map<String, int> overrides) {
-    ++_hookDepth;
+    _enter(this);
     try {
       for (final entry in overrides.entries) {
         setOverride(entry.key, entry.value);
       }
     } finally {
-      --_hookDepth;
+      _leave(this);
     }
   }
 
   void setCustomAssignment(String experimentName, int variant) {
-    ++_hookDepth;
+    _enter(this);
     try {
       checkNotClosed();
 
       cassignments_[experimentName] = variant;
     } finally {
-      --_hookDepth;
+      _leave(this);
     }
   }
 
@@ -233,13 +233,13 @@ class Context {
   }
 
   void setCustomAssignments(Map<String, int> customAssignments) {
-    ++_hookDepth;
+    _enter(this);
     try {
       for (final entry in customAssignments.entries) {
         setCustomAssignment(entry.key, entry.value);
       }
     } finally {
-      --_hookDepth;
+      _leave(this);
     }
   }
 
@@ -252,7 +252,7 @@ class Context {
   /// Sets the UID of [unitType]. [uid] is a [String] or a [num]; a number
   /// keeps its type for hashing (JS context.ts unit()).
   void setUnit(final String unitType, covariant final Object uid) {
-    ++_hookDepth;
+    _enter(this);
     try {
       checkNotClosed();
 
@@ -276,7 +276,7 @@ class Context {
 
       _invalidateAssignmentsPinnedWithMissingUnit(unitType);
     } finally {
-      --_hookDepth;
+      _leave(this);
     }
   }
 
@@ -312,13 +312,13 @@ class Context {
       setUnitValue(units_, unitType, uid);
 
   void setUnits(Map<String, String> units) {
-    ++_hookDepth;
+    _enter(this);
     try {
       for (final entry in units.entries) {
         setUnit(entry.key, entry.value);
       }
     } finally {
-      --_hookDepth;
+      _leave(this);
     }
   }
 
@@ -334,7 +334,7 @@ class Context {
   }
 
   void setAttribute(String name, dynamic value) {
-    ++_hookDepth;
+    _enter(this);
     try {
       checkNotClosed();
 
@@ -342,7 +342,7 @@ class Context {
           .add(Attribute(name: name, value: value, setAt: clock_.millis()));
       _attrsSeq++;
     } finally {
-      --_hookDepth;
+      _leave(this);
     }
   }
 
@@ -356,13 +356,13 @@ class Context {
   }
 
   void setAttributes(final Map<String, dynamic> attributes) {
-    ++_hookDepth;
+    _enter(this);
     try {
       for (final entry in attributes.entries) {
         setAttribute(entry.key, entry.value);
       }
     } finally {
-      --_hookDepth;
+      _leave(this);
     }
   }
 
@@ -371,34 +371,39 @@ class Context {
     // getExperiment override, or an event hook) are nested: only a read made
     // directly by the caller of exposedTreatmentWithVariables supplies its
     // variables.
-    final bool direct = _hookDepth == _captureDepth;
-    ++_hookDepth;
+    final _Guard guard = _guardOf(this);
+    final bool direct = guard.depth == guard.captureDepth;
+    _enter(this);
     final int variant;
     try {
       checkReady(true);
+      guard.resolved.remove(guard.depth);
       final Assignment assignment = getAssignment(experimentName);
 
       if (!assignment.exposed) {
-        _triggerExposures(assignment);
+        _triggerExposures(assignment, _resolvedAtFor(assignment, guard.depth));
       }
       variant = assignment.variant;
       // Read here too, at the depth of this call, in case an Assignment a
       // subclass returns computes them.
-      if (direct && _capturingName == experimentName) {
-        _capturedTreatments.add(MapEntry(variant, assignment.variables));
+      if (direct && guard.capturingName == experimentName) {
+        guard.captured.add(MapEntry(variant, assignment.variables));
       }
     } finally {
-      --_hookDepth;
+      _leave(this);
     }
 
     return variant;
   }
 
-  void _triggerExposures(final Assignment assignment) {
+  // [resolvedAt] is the clock reading of the read exposing [assignment],
+  // taken when its getAssignment returned: a read nested in it (a peek in an
+  // override, say) may resolve the same slot again at another reading.
+  void _triggerExposures(final Assignment assignment, final int resolvedAt) {
     if (!assignment._suppressed ||
         assignment.overridden ||
         assignment._ruleOverride) {
-      _queueExposure(assignment);
+      _queueExposure(assignment, resolvedAt);
     } else {
       assignment.exposed = true;
     }
@@ -450,8 +455,7 @@ class Context {
   // carries the read instant. java-sdk stamps the later reading in that case.
   // A read instant after the exposing call (a clock that went back) is never
   // used, so an exposure is not stamped later than the call that exposed it.
-  int _switchbackExposedAt(final Assignment assignment) {
-    final int resolvedAt = assignment._resolvedAt;
+  int _switchbackExposedAt(final Assignment assignment, final int resolvedAt) {
     final SwitchbackServing? served = assignment._switchbackServing;
     final ExperimentVariables? entry = index_[assignment.name];
     if (served == null || served.readAt >= resolvedAt || entry == null) {
@@ -474,7 +478,7 @@ class Context {
     setTimeout();
   }
 
-  void _queueExposure(final Assignment assignment) {
+  void _queueExposure(final Assignment assignment, final int resolvedAt) {
     if (!assignment.exposed) {
       assignment.exposed = true;
       // A switchback the Collector records nothing for publishes nothing.
@@ -487,7 +491,7 @@ class Context {
           unit: assignment.unitType,
           variant: assignment.variant,
           exposedAt: assignment._switchback
-              ? _switchbackExposedAt(assignment)
+              ? _switchbackExposedAt(assignment, resolvedAt)
               : clock_.millis(),
           assigned: assignment.assigned,
           eligible: assignment.eligible,
@@ -502,18 +506,18 @@ class Context {
   }
 
   int peekTreatment(final String experimentName) {
-    ++_hookDepth;
+    _enter(this);
     try {
       checkReady(true);
 
       return getAssignment(experimentName).variant;
     } finally {
-      --_hookDepth;
+      _leave(this);
     }
   }
 
   Map<String, List<String>> getVariableKeys() {
-    ++_hookDepth;
+    _enter(this);
     try {
       checkReady(true);
 
@@ -527,12 +531,12 @@ class Context {
       });
       return variableKeys;
     } finally {
-      --_hookDepth;
+      _leave(this);
     }
   }
 
   dynamic getVariableValue(final String key, final dynamic defaultValue) {
-    ++_hookDepth;
+    _enter(this);
     try {
       checkReady(true);
 
@@ -545,7 +549,12 @@ class Context {
         // This matches JavaScript SDK behavior - exposure is logged even when user
         // is not in traffic (eligible=false) to record that the variable was accessed
         if (!assignment.exposed) {
-          _queueExposure(assignment);
+          // A getVariableAssignment override may return another assignment.
+          _queueExposure(
+              assignment,
+              identical(assignment, _lastLookup)
+                  ? _lastLookupAt
+                  : assignment._resolvedAt);
         }
         if (assignment.variables.containsKey(key)) {
           return assignment.variables[key];
@@ -553,12 +562,12 @@ class Context {
       }
       return defaultValue;
     } finally {
-      --_hookDepth;
+      _leave(this);
     }
   }
 
   dynamic peekVariableValue(final String key, final dynamic defaultValue) {
-    ++_hookDepth;
+    _enter(this);
     try {
       checkReady(true);
 
@@ -573,12 +582,12 @@ class Context {
       }
       return defaultValue;
     } finally {
-      --_hookDepth;
+      _leave(this);
     }
   }
 
   void track(final String goalName, final Map<String, dynamic>? properties) {
-    ++_hookDepth;
+    _enter(this);
     try {
       checkNotClosed();
 
@@ -595,18 +604,18 @@ class Context {
 
       setTimeout();
     } finally {
-      --_hookDepth;
+      _leave(this);
     }
   }
 
   Future<void> publish() {
-    ++_hookDepth;
+    _enter(this);
     try {
       checkNotClosed();
 
       return flush();
     } finally {
-      --_hookDepth;
+      _leave(this);
     }
   }
 
@@ -615,11 +624,11 @@ class Context {
   }
 
   Future<void> refresh() {
-    ++_hookDepth;
+    _enter(this);
     try {
       return _refresh();
     } finally {
-      --_hookDepth;
+      _leave(this);
     }
   }
 
@@ -654,7 +663,7 @@ class Context {
         // Run one level deeper: a provider's future completed synchronously
         // may run this inside a capture.
         dataProvider_.getContextData().future.then((data) {
-          ++_hookDepth;
+          _enter(this);
           try {
             // The initial load failed while this refresh was in flight: a
             // failed context stays failed, as a refresh started after the
@@ -693,14 +702,14 @@ class Context {
               setTimeout();
             }
           } finally {
-            --_hookDepth;
+            _leave(this);
           }
         }, onError: (error) {
-          ++_hookDepth;
+          _enter(this);
           try {
             fail(error);
           } finally {
-            --_hookDepth;
+            _leave(this);
           }
         });
       } catch (error) {
@@ -730,7 +739,7 @@ class Context {
   /// does not mean [isClosed]. That future may be ignored without raising an
   /// unhandled error; a caller that awaits it still sees the failure.
   Future<void> close() {
-    ++_hookDepth;
+    _enter(this);
     try {
       if (closed_) {
         return Future.value();
@@ -810,7 +819,7 @@ class Context {
       sent.then((_) {}, onError: (_) {});
       return sent;
     } finally {
-      --_hookDepth;
+      _leave(this);
     }
   }
 
@@ -827,11 +836,11 @@ class Context {
   // keep the call running. Inside the publisher, sends at once, since the
   // pending publish may itself wait for this one.
   Future<void> flush() {
-    ++_hookDepth;
+    _enter(this);
     try {
       return _flush(true);
     } finally {
-      --_hookDepth;
+      _leave(this);
     }
   }
 
@@ -956,7 +965,7 @@ class Context {
   }
 
   void checkReady(final bool expectNotClosed) {
-    ++_hookDepth;
+    _enter(this);
     try {
       if (!isReady()) {
         throw Exception("ABSmartly Context is not yet ready");
@@ -964,7 +973,7 @@ class Context {
         checkNotClosed();
       }
     } finally {
-      --_hookDepth;
+      _leave(this);
     }
   }
 
@@ -1030,7 +1039,7 @@ class Context {
         startAt % _switchbackAnchorAlignmentMs != 0) {
       return false;
     }
-    if (periodMs == null || periodMs <= 0 || periodMs >= _twoTo63) {
+    if (periodMs == null || periodMs <= 0 || (_isWeb && periodMs >= _twoTo63)) {
       return false;
     }
     return entry.data.seedHi.isFinite &&
@@ -1534,7 +1543,7 @@ class Context {
     // getAssignment or getExperiment override, or an event hook) reads the
     // clock itself.
     int? now;
-    if (experimentName == _lookupFor && _hookDepth == _lookupDepth) {
+    if (experimentName == _lookupFor && _guardOf(this).depth == _lookupDepth) {
       now = _lookupNow;
       _lookupFor = null;
       _lookupNow = null;
@@ -1545,7 +1554,9 @@ class Context {
     // The slot it rejects is not checked again. The lookup goes through
     // getExperiment, as 2.x did, so an override that hides an experiment
     // applies to a warm slot too.
-    ++_hookDepth;
+    final _Guard guard = _guardOf(this);
+    final int depth = guard.depth;
+    _enter(this);
     try {
       final ExperimentVariables? experiment = getExperiment(experimentName);
       Assignment? rejected;
@@ -1554,20 +1565,39 @@ class Context {
         if (cached != null && !cached._switchback) {
           if (_isUnitAssignmentCurrent(cached, cassignments_[experimentName],
               overrides_[experimentName], experiment)) {
+            guard.resolved[depth] = MapEntry(cached, cached._resolvedAt);
             return cached;
           }
           rejected = cached;
         }
       }
-      return _getAssignment(experimentName, experiment, now,
-          rejected: rejected);
+      final Assignment assignment =
+          _getAssignment(experimentName, experiment, now, rejected: rejected);
+      guard.resolved[depth] = MapEntry(assignment, assignment._resolvedAt);
+      return assignment;
     } finally {
-      --_hookDepth;
+      _leave(this);
     }
+  }
+
+  // The clock reading [assignment] was resolved at by the read that got it
+  // from a getAssignment call made at [depth]. A read nested in that call (a
+  // peek in an override after super, say) runs deeper and may resolve the
+  // same slot again at a later reading, so the slot's own reading is used
+  // only for an assignment the SDK's getAssignment did not return there.
+  int _resolvedAtFor(final Assignment assignment, final int depth) {
+    final MapEntry<Assignment, int>? resolved = _guardOf(this).resolved[depth];
+    return resolved != null && identical(resolved.key, assignment)
+        ? resolved.value
+        : assignment._resolvedAt;
   }
 
   // Set by _getAssignmentAt for its candidate.
   int? _lookupNow;
+  // The candidate _getAssignmentAt returned last and its clock reading, read
+  // as it returned, for getVariableValue to stamp its exposure with.
+  Assignment? _lastLookup;
+  int _lastLookupAt = 0;
   String? _lookupFor;
   int _lookupDepth = 0;
 
@@ -1828,7 +1858,7 @@ class Context {
   }
 
   Assignment? getVariableAssignment(final String key) {
-    ++_hookDepth;
+    _enter(this);
     try {
       final List<ExperimentVariables>? keyExperimentVariables =
           getVariableExperiments(key);
@@ -1848,7 +1878,7 @@ class Context {
       }
       return null;
     } finally {
-      --_hookDepth;
+      _leave(this);
     }
   }
 
@@ -1863,9 +1893,13 @@ class Context {
     final int outerDepth = _lookupDepth;
     _lookupNow = now;
     _lookupFor = experimentName;
-    _lookupDepth = _hookDepth;
+    _lookupDepth = _guardOf(this).depth;
     try {
-      return getAssignment(experimentName);
+      _guardOf(this).resolved.remove(_lookupDepth);
+      final Assignment assignment = getAssignment(experimentName);
+      _lastLookup = assignment;
+      _lastLookupAt = _resolvedAtFor(assignment, _lookupDepth);
+      return assignment;
     } finally {
       _lookupNow = outerNow;
       _lookupFor = outerFor;
@@ -1895,11 +1929,12 @@ class Context {
         in getVariableExperiments(key) ?? const []) {
       final Assignment assignment =
           _getAssignmentAt(experimentVariables.data.name, now);
+      final int resolvedAt = _lastLookupAt;
       if (!assignment._hasVariables) {
         continue;
       }
       if (!peek && !assignment.exposed) {
-        _triggerExposures(assignment);
+        _triggerExposures(assignment, resolvedAt);
       }
       if (assignment.variables.containsKey(key) &&
           (assignment.assigned ||
@@ -1943,7 +1978,7 @@ class Context {
   }
 
   void setTimeout() {
-    ++_hookDepth;
+    _enter(this);
     try {
       // A negative publish delay disables the automatic publish.
       if (isReady() && publishDelay_ >= 0) {
@@ -1954,7 +1989,7 @@ class Context {
         });
       }
     } finally {
-      --_hookDepth;
+      _leave(this);
     }
   }
 
@@ -1966,7 +2001,7 @@ class Context {
   }
 
   void setRefreshTimer() {
-    ++_hookDepth;
+    _enter(this);
     try {
       if ((refreshInterval_ > 0) &&
           (refreshTimer_ == null) &&
@@ -1985,7 +2020,7 @@ class Context {
         });
       }
     } finally {
-      --_hookDepth;
+      _leave(this);
     }
   }
 
@@ -1997,7 +2032,7 @@ class Context {
   }
 
   void setData(final ContextData data) {
-    ++_hookDepth;
+    _enter(this);
     try {
       final Map<String, ExperimentVariables> index = {};
       final Map<String, List<ExperimentVariables>> indexVariables = {};
@@ -2118,7 +2153,7 @@ class Context {
 
       setRefreshTimer();
     } finally {
-      --_hookDepth;
+      _leave(this);
     }
   }
 
@@ -2148,12 +2183,12 @@ class Context {
   // _logEvent/_logError swallow observer exceptions).
   void logEvent(EventType event, dynamic data) {
     // A read the logger makes is nested too, whoever called logEvent.
-    ++_hookDepth;
+    _enter(this);
     try {
       eventLogger_?.handleEvent(this, event, data);
     } catch (_) {
     } finally {
-      --_hookDepth;
+      _leave(this);
     }
   }
 
@@ -2162,29 +2197,29 @@ class Context {
   // super, or the configured logger's) are nested, so they never supply the
   // variables of an exposedTreatmentWithVariables in progress.
   void _logEvent(final EventType event, final dynamic data) {
-    ++_hookDepth;
+    _enter(this);
     try {
       logEvent(event, data);
     } finally {
-      --_hookDepth;
+      _leave(this);
     }
   }
 
   void _logError(final dynamic error) {
-    ++_hookDepth;
+    _enter(this);
     try {
       logError(error);
     } finally {
-      --_hookDepth;
+      _leave(this);
     }
   }
 
   void logError(error) {
-    ++_hookDepth;
+    _enter(this);
     try {
       logEvent(EventType.error, error);
     } finally {
-      --_hookDepth;
+      _leave(this);
     }
   }
 
@@ -2223,9 +2258,11 @@ class Context {
   // hour aligned and in [0, 10000-01-01T00:00:00Z).
   static const int _switchbackAnchorAlignmentMs = 3600000;
   static const int _switchbackMaxAnchorMs = 253402300800000;
-  // 2^63 as a double: an int at or above it is not a Java long (only the web
-  // has one).
+  // 2^63 as a double: an int at or above it is not a Java long. Only the web
+  // has one; on the VM the comparison would also reject 2^63 - 1, which
+  // rounds up to it.
   static const double _twoTo63 = 9223372036854775808.0;
+  static const bool _isWeb = identical(0, 0.0);
   static final BigInt _uint32Mask = BigInt.from(0xffffffff);
 
   final List<Exposure> exposures_ = [];
@@ -2251,16 +2288,6 @@ class Context {
   Completer<void>? closingFuture_;
   Completer<void>? refreshFuture_;
   final Set<Future<void>> _inFlightFlushes = <Future<void>>{};
-  String? _capturingName;
-  List<MapEntry<int, Map<String, dynamic>>> _capturedTreatments = const [];
-  // How many SDK calls are running, and how many were when the capture
-  // started. Every public method that can reach code a subclass or a
-  // callback supplies (overridden methods, the event logger, the publisher,
-  // the data provider) runs one level deeper, so only a getTreatment made
-  // directly by the caller of exposedTreatmentWithVariables is at the
-  // capture's depth and supplies its variables.
-  int _hookDepth = 0;
-  int _captureDepth = 0;
   int _nestedFailures = 0;
   Object? _nestedError;
   int _nestedSends = 0;
@@ -2280,13 +2307,13 @@ extension ContextExtensions on Context {
   /// Sets several units at once, each a [String] or a [num].
   /// [Context.setUnits] keeps its 2.1 `Map<String, String>` parameter.
   void setUnitValues(final Map<String, Object> units) {
-    ++_hookDepth;
+    _enter(this);
     try {
       for (final entry in units.entries) {
         setUnit(entry.key, entry.value);
       }
     } finally {
-      --_hookDepth;
+      _leave(this);
     }
   }
 
@@ -2297,31 +2324,31 @@ extension ContextExtensions on Context {
 
   /// Same as [Context.isClosed].
   bool isFinalized() {
-    ++_hookDepth;
+    _enter(this);
     try {
       return isClosed();
     } finally {
-      --_hookDepth;
+      _leave(this);
     }
   }
 
   /// Same as [Context.isClosing].
   bool isFinalizing() {
-    ++_hookDepth;
+    _enter(this);
     try {
       return isClosing();
     } finally {
-      --_hookDepth;
+      _leave(this);
     }
   }
 
   /// Same as [Context.close].
   Future<void> finalize() {
-    ++_hookDepth;
+    _enter(this);
     try {
       return close();
     } finally {
-      --_hookDepth;
+      _leave(this);
     }
   }
 
@@ -2329,7 +2356,7 @@ extension ContextExtensions on Context {
   /// from [Context.getUnit], so a subclass that overrides it is honoured; a
   /// number is restored only while it matches that UID.
   Object? getUnitValue(final String unitType) {
-    ++_hookDepth;
+    _enter(this);
     try {
       final Context self = this;
       final Object? value = unitValue(self.units_, unitType);
@@ -2339,13 +2366,13 @@ extension ContextExtensions on Context {
       }
       return (value is num && value.toString() == uid) ? value : uid;
     } finally {
-      --_hookDepth;
+      _leave(this);
     }
   }
 
   /// Every unit from [Context.getUnits], numbers included.
   Map<String, Object> getUnitValues() {
-    ++_hookDepth;
+    _enter(this);
     try {
       final Context self = this;
       final Map<String, String> units = self.units_;
@@ -2355,12 +2382,12 @@ extension ContextExtensions on Context {
             unitType, (value is num && value.toString() == uid) ? value : uid);
       });
     } finally {
-      --_hookDepth;
+      _leave(this);
     }
   }
 
   Set<String> getCustomFieldKeys() {
-    ++_hookDepth;
+    _enter(this);
     try {
       checkReady(true);
 
@@ -2369,12 +2396,12 @@ extension ContextExtensions on Context {
           for (final field in experiment.customFieldValues ?? []) field.name,
       };
     } finally {
-      --_hookDepth;
+      _leave(this);
     }
   }
 
   dynamic getCustomFieldValue(final String experimentName, final String key) {
-    ++_hookDepth;
+    _enter(this);
     try {
       checkReady(true);
 
@@ -2404,19 +2431,19 @@ extension ContextExtensions on Context {
           return null;
       }
     } finally {
-      --_hookDepth;
+      _leave(this);
     }
   }
 
   String? getCustomFieldValueType(
       final String experimentName, final String key) {
-    ++_hookDepth;
+    _enter(this);
     try {
       checkReady(true);
 
       return _customField(experimentName, key)?.type;
     } finally {
-      --_hookDepth;
+      _leave(this);
     }
   }
 
@@ -2628,29 +2655,28 @@ class _HoldoutAssignment {
 /// that implements [Context]) they are read through `getAssignment`.
 ///
 /// Only a `getTreatment` the override makes itself supplies the variables:
-/// one made from code the SDK calls back (an overridden method, the event
-/// logger, the publisher or data provider, an [Assignment] getter) runs
-/// nested and is ignored. Code a subclass puts in an overridden field
-/// accessor (`closed_`, `pendingCount_`, ...) is not covered.
+/// one made from the SDK's own reads or its documented callbacks (the event
+/// logger, the publisher, the data provider, an overridden [Context] method)
+/// runs nested and is ignored. Code inside objects the app passes to public
+/// SDK methods ([Assignment] getters, overridden field accessors such as
+/// `closed_`, [Context.experimentMatches] arguments) is out of scope, as in
+/// Java, which gives no pairing guarantee.
 MapEntry<int, Map<String, dynamic>> exposedTreatmentWithVariables(
     final Context context, final String experimentName) {
-  final _Capture? outer = _startCapture(context, experimentName);
+  final _Capture outer = _startCapture(context, experimentName);
+  final _Guard guard = _guardOf(context);
   try {
     final int variant = context.getTreatment(experimentName);
     // The variables of a read that resolved the variant returned, so the pair
     // is consistent however many reads an override or a logger makes.
-    final MapEntry<int, Map<String, dynamic>>? resolved = outer == null
-        ? null
-        : context._capturedTreatments
-            .lastWhereOrNull((captured) => captured.key == variant);
+    final MapEntry<int, Map<String, dynamic>>? resolved =
+        guard.captured.lastWhereOrNull((captured) => captured.key == variant);
     return resolved ??
         MapEntry(variant, context.getAssignment(experimentName).variables);
   } finally {
-    if (outer != null) {
-      context._capturingName = outer.name;
-      context._capturedTreatments = outer.captured;
-      context._captureDepth = outer.depth;
-    }
+    guard.capturingName = outer.name;
+    guard.captured = outer.captured;
+    guard.captureDepth = outer.depth;
   }
 }
 
@@ -2665,17 +2691,42 @@ class _Capture {
 }
 
 // Starts recording the reads of [experimentName] and returns the state it
-// replaced, or null when [context] has no capture fields (a class that
-// implements Context in another library).
-_Capture? _startCapture(final Context context, final String experimentName) {
-  try {
-    final _Capture outer = _Capture(context._capturingName,
-        context._capturedTreatments, context._captureDepth);
-    context._capturingName = experimentName;
-    context._capturedTreatments = [];
-    context._captureDepth = context._hookDepth;
-    return outer;
-  } on NoSuchMethodError {
-    return null;
-  }
+// replaced. A class that implements Context in another library never runs
+// the SDK's getTreatment, so nothing is recorded and its variables are read
+// through getAssignment.
+_Capture _startCapture(final Context context, final String experimentName) {
+  final _Guard guard = _guardOf(context);
+  final _Capture outer =
+      _Capture(guard.capturingName, guard.captured, guard.captureDepth);
+  guard.capturingName = experimentName;
+  guard.captured = [];
+  guard.captureDepth = guard.depth;
+  return outer;
 }
+
+// The capture state of one context, kept outside the object so the SDK's
+// extensions work on any Context, including a class that implements it in
+// another library (where entering and leaving are harmless bookkeeping).
+// [depth] counts the SDK calls running on it: every public method that can
+// reach code a subclass or a callback supplies (overridden methods, the
+// event logger, the publisher, the data provider) runs one level deeper, so
+// only a getTreatment made directly by the caller of
+// exposedTreatmentWithVariables is at [captureDepth] and supplies its
+// variables.
+class _Guard {
+  int depth = 0;
+  int captureDepth = 0;
+  String? capturingName;
+  List<MapEntry<int, Map<String, dynamic>>> captured = const [];
+  // What the SDK's getAssignment returned last when called at each depth,
+  // with its clock reading.
+  final Map<int, MapEntry<Assignment, int>> resolved = {};
+}
+
+final Expando<_Guard> _guards = Expando<_Guard>();
+
+_Guard _guardOf(final Context context) => _guards[context] ??= _Guard();
+
+void _enter(final Context context) => ++_guardOf(context).depth;
+
+void _leave(final Context context) => --_guardOf(context).depth;
