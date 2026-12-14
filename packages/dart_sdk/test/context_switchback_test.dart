@@ -1062,6 +1062,48 @@ void main() {
     });
   }
 
+  test('a temporary custom arm in a nested peek does not duplicate exposure',
+      () async {
+    late _HookingContext context;
+    await h.create(dataOf([sb(2, hour)]),
+        subclass: (clock, config, data, provider, publisher, logger) =>
+            context = _HookingContext(
+                clock, config, data, provider, publisher, logger,
+                hookIn: 'getUnitHash', peekAfterSuper: 'getAssignment'));
+    context.setCustomAssignment('exp_sb', 0);
+    int? peeked;
+    context.onLookup = (_) {
+      context.onLookup = null;
+      context.setCustomAssignment('exp_sb', 1);
+      peeked = context.peekTreatment('exp_sb');
+      context.setCustomAssignment('exp_sb', 0);
+    };
+    expect(context.getTreatment('exp_sb'), 0);
+    expect(peeked, 1);
+    expect(context.getTreatment('exp_sb'), 0);
+    expect(await h.publishExposures(context),
+        [exposure(1, 'exp_sb', 0, anchor, custom: true)]);
+  });
+
+  test('a filtered switchback peek preserves exposure history', () async {
+    late _HookingContext context;
+    await h.create(dataOf([sb(2, hour)]),
+        subclass: (clock, config, data, provider, publisher, logger) =>
+            context = _HookingContext(
+                clock, config, data, provider, publisher, logger,
+                peekAfterSuper: 'getAssignment'));
+    h.clock.now = anchor + hour;
+    expect(context.getTreatment('exp_sb'), 1);
+    expect(await h.publishExposures(context),
+        [exposure(1, 'exp_sb', 1, anchor + hour)]);
+    context.hideExperiment = true;
+    expect(context.peekTreatment('exp_sb'), 0);
+    expect(context.getPendingCount(), 0);
+    context.hideExperiment = false;
+    expect(context.getTreatment('exp_sb'), 1);
+    expect(await h.publishExposures(context), isEmpty);
+  });
+
   test('a lookup returning the newly installed grid reuses its exposure',
       () async {
     final replacement = sb(2, hour)..iteration = 2;
@@ -3027,8 +3069,11 @@ class _HookingContext extends Context {
     super.checkReady(expectNotClosed);
   }
 
+  bool hideExperiment = false;
+
   @override
   ExperimentVariables? getExperiment(String experimentName) {
+    if (hideExperiment) return null;
     if (hookIn == 'getExperiment' ||
         hookIn == 'getAssignment' && calling ||
         hookIn == 'getVariableAssignment') {

@@ -1589,7 +1589,8 @@ class Context {
               ? experiment
               : beforeLookup;
       Assignment? rejected;
-      if (experiment == null || !experiment._switchback) {
+      if ((experiment == null || !experiment._switchback) &&
+          installed?._switchback != true) {
         final Assignment? cached = assignmentCache_[experimentName];
         if (cached != null &&
             !cached._switchback &&
@@ -1658,8 +1659,12 @@ class Context {
               current._switchbackGeneration == installed._switchbackGeneration);
     }
 
-    final bool canUseCache = isInstalledEpoch();
-    if (canUseCache && _isSwitchbackEpochStale(experimentName, experiment)) {
+    // A virtual lookup can hide an installed switchback without ending its
+    // epoch. Do not read or write its slots for a filtered resolution.
+    final bool filtered = experiment == null && installed?._switchback == true;
+    final bool canUseCache = !filtered && isInstalledEpoch();
+    if (canUseCache &&
+        _isSwitchbackEpochStale(experimentName, index_[experimentName])) {
       _dropSwitchbackEpoch(experimentName);
     }
 
@@ -1816,7 +1821,8 @@ class Context {
     assignment._attrsSeq = _attrsSeq;
     // Equivalent reinstalls keep the epoch, even though their wrappers are
     // new. If a nested read already filled this slot, preserve its exposure
-    // state when it also satisfies this read, and never overwrite its slot.
+    // state when it also satisfies this read. An incompatible peek has no
+    // exposure to preserve.
     if (canUseCache && isInstalledEpoch()) {
       final Assignment? newer = assignmentCache_[cacheKey];
       if (experiment != null &&
@@ -1829,7 +1835,11 @@ class Context {
           newer._resolvedAt = now!;
           return newer;
         }
-        return assignment;
+        if (newer.exposed ||
+            !isInstalledEpoch() ||
+            !identical(assignmentCache_[cacheKey], newer)) {
+          return assignment;
+        }
       }
       assignmentCache_[cacheKey] = assignment;
       if (experiment != null && experiment._switchback) {
