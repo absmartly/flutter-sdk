@@ -1213,7 +1213,11 @@ class Context {
       for (final int period in epoch.periods) {
         assignmentCache_.remove(_switchbackCacheKey(experimentName, period));
       }
-      assignmentCache_.remove(experimentName);
+      // The public cache's bare-name entry may have replaced our switchback
+      // slot with a caller-owned override.
+      if (assignmentCache_[experimentName]?._switchback == true) {
+        assignmentCache_.remove(experimentName);
+      }
     }
   }
 

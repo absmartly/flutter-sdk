@@ -88,6 +88,39 @@ void main() {
     expect(context.getPendingCount(), 0);
   });
 
+  test('retiring a switchback keeps an exposed external override', () async {
+    final h = Harness();
+    final context = await h.create(dataOf([sb(2, hour)]));
+    h.clock.now = anchor + 10;
+    context.getTreatment('exp_sb');
+    expect(await h.publishExposures(context), hasLength(1));
+    expect(context.assignmentCache_, hasLength(1));
+    expect(context.assignmentCache_.containsKey('exp_sb'), isFalse);
+
+    final assignment = _ExternalAssignment()..overridden = true;
+    context.setOverride('exp_sb', assignment.variant);
+    context.assignmentCache_['exp_sb'] = assignment;
+
+    await h.refreshTo(context, []);
+
+    expect(context.getTreatment('exp_sb'), 7);
+    expect(await h.publishExposures(context), isEmpty);
+    expect(context.assignmentCache_, hasLength(1));
+    expect(context.assignmentCache_['exp_sb'], same(assignment));
+  });
+
+  test('retiring a switchback clears its SDK-owned bare-name slot', () async {
+    final h = Harness(now: anchor - 1);
+    final context = await h.create(dataOf([sb(2, hour)]));
+    context.setOverride('exp_sb', 1);
+    expect(context.getTreatment('exp_sb'), 1);
+    expect(context.assignmentCache_.containsKey('exp_sb'), isTrue);
+
+    await h.refreshTo(context, []);
+
+    expect(context.assignmentCache_, isEmpty);
+  });
+
   test('adding an unrelated unit preserves external cached assignments',
       () async {
     final h = Harness();
