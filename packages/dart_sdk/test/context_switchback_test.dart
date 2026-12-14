@@ -1034,6 +1034,27 @@ void main() {
         [exposure(1, 'exp_sb', newArm, anchor)]);
   });
 
+  test('a lookup returning the newly installed grid reuses its exposure',
+      () async {
+    final replacement = sb(2, hour)..iteration = 2;
+    late _HookingContext context;
+    await h.create(dataOf([sb(2, hour)]),
+        subclass: (clock, config, data, provider, publisher, logger) =>
+            context = _HookingContext(
+                clock, config, data, provider, publisher, logger,
+                hookIn: 'getExperiment', peekAfterSuper: 'getAssignment'));
+    int? nestedArm;
+    context.onLookup = (_) {
+      context.onLookup = null;
+      context.setData(dataOf([replacement]));
+      nestedArm = context.getTreatment('exp_sb');
+    };
+    expect(context.getTreatment('exp_sb'), expected2Arms[0]);
+    expect(nestedArm, expected2Arms[0]);
+    expect(await h.publishExposures(context),
+        [exposure(1, 'exp_sb', expected2Arms[0], anchor)]);
+  });
+
   test('aRefreshDropsTheSlotsOfRetiredSwitchbacks', () async {
     final context = await h.create(dataOf([switchback(1, 'promo_0', 2, hour)]));
     for (int i = 0; i < 20; ++i) {

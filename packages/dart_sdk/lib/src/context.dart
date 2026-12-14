@@ -1580,12 +1580,20 @@ class Context {
     final int depth = sdkCallDepth;
     ++sdkCallDepth;
     try {
-      final ExperimentVariables? installed = index_[experimentName];
+      final ExperimentVariables? beforeLookup = index_[experimentName];
       final ExperimentVariables? experiment = getExperiment(experimentName);
+      // An override can install and return the new definition. In that case
+      // reuse its slot, including any exposure the override already queued.
+      final ExperimentVariables? installed =
+          identical(experiment, index_[experimentName])
+              ? experiment
+              : beforeLookup;
       Assignment? rejected;
       if (experiment == null || !experiment._switchback) {
         final Assignment? cached = assignmentCache_[experimentName];
-        if (cached != null && !cached._switchback) {
+        if (cached != null &&
+            !cached._switchback &&
+            identical(installed, index_[experimentName])) {
           if (_isUnitAssignmentCurrent(cached, cassignments_[experimentName],
               overrides_[experimentName], experiment)) {
             guard.record(depth, cached, cached._resolvedAt);
