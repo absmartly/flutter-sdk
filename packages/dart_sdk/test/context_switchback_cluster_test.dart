@@ -345,8 +345,19 @@ void main() {
   // Different values serve control and publish nothing; equal values (or a
   // later value under the same spelling) still serve.
   test('spellingsThatTrimToTheSameNameMustAgree', () async {
-    final conflicting =
-        await create(attributeSwitchback('city'), harness: Harness());
+    Future<Context> withBackup() => create(
+        attributeSwitchback('city')
+          ..switchbackClusters = {unitType: 'city', 'user_id': 'backup_city'},
+        units: {unitType: uid, 'user_id': 'u1'},
+        harness: Harness());
+
+    final missing = await withBackup();
+    missing.setAttribute('backup_city', 'Faro');
+    expect(missing.getTreatment('exp_sb'), expected('Faro', 0));
+    expect(missing.getPendingCount(), 1);
+
+    final conflicting = await withBackup();
+    conflicting.setAttribute('backup_city', 'Faro');
     conflicting.setAttribute('city ', 'Lisboa');
     conflicting.setAttribute('city', 'Faro');
     expect(conflicting.getTreatment('exp_sb'), 0);
