@@ -1104,6 +1104,37 @@ void main() {
     expect(await h.publishExposures(context), isEmpty);
   });
 
+  test('repeated filtered reads expose their fallback once', () async {
+    late _HookingContext context;
+    await h.create(dataOf([sb(2, hour)]),
+        subclass: (clock, config, data, provider, publisher, logger) =>
+            context = _HookingContext(
+                clock, config, data, provider, publisher, logger,
+                peekAfterSuper: 'getAssignment'));
+    h.clock.now = anchor + hour;
+    expect(context.getTreatment('exp_sb'), 1);
+    expect(await h.publishExposures(context),
+        [exposure(1, 'exp_sb', 1, anchor + hour)]);
+    context.hideExperiment = true;
+    var loggerReads = 0;
+    h.capture.onExposure = (ctx, exposure) {
+      if (loggerReads < 3) {
+        ++loggerReads;
+        expect(ctx.getTreatment('exp_sb'), 0);
+      }
+    };
+    expect(context.getTreatment('exp_sb'), 0);
+    expect(context.getTreatment('exp_sb'), 0);
+    expect(loggerReads, 1);
+    final fallback = await h.publishExposures(context);
+    expect(fallback, hasLength(1));
+    expect(fallback.single.variant, 0);
+    h.capture.onExposure = null;
+    context.hideExperiment = false;
+    expect(context.getTreatment('exp_sb'), 1);
+    expect(await h.publishExposures(context), isEmpty);
+  });
+
   test('a lookup returning the newly installed grid reuses its exposure',
       () async {
     final replacement = sb(2, hour)..iteration = 2;

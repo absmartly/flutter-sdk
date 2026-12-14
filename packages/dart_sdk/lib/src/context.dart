@@ -1213,6 +1213,8 @@ class Context {
       for (final int period in epoch.periods) {
         assignmentCache_.remove(_switchbackCacheKey(experimentName, period));
       }
+      assignmentCache_
+          .remove('$experimentName$_switchbackKeySeparator$_filteredSlot');
       assignmentCache_.remove(experimentName);
     }
   }
@@ -1660,10 +1662,15 @@ class Context {
     }
 
     // A virtual lookup can hide an installed switchback without ending its
-    // epoch. Do not read or write its slots for a filtered resolution.
+    // epoch. Its fallback gets its own slot, so repeated filtered reads stay
+    // deduplicated and the installed period slots keep their history.
     final bool filtered = experiment == null && installed?._switchback == true;
-    final bool canUseCache = !filtered && isInstalledEpoch();
+    if (filtered) {
+      cacheKey = '$experimentName$_switchbackKeySeparator$_filteredSlot';
+    }
+    final bool canUseCache = isInstalledEpoch();
     if (canUseCache &&
+        !filtered &&
         _isSwitchbackEpochStale(experimentName, index_[experimentName])) {
       _dropSwitchbackEpoch(experimentName);
     }
@@ -2322,6 +2329,7 @@ class Context {
 
   static const String _randomizationSwitchback = 'switchback';
   static const String _switchbackKeySeparator = '\u001f';
+  static const String _filteredSlot = 'filtered';
   static const int _switchbackRetainedPeriods = 2;
   // The Collector's switchback anchor bounds (Registry): an anchor must be
   // hour aligned and in [0, 10000-01-01T00:00:00Z).
