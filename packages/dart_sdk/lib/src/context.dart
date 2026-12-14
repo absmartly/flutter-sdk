@@ -1675,7 +1675,15 @@ class Context {
       _dropSwitchbackEpoch(experimentName);
     }
 
-    final Assignment? cached = canUseCache ? assignmentCache_[cacheKey] : null;
+    Assignment? cached = canUseCache ? assignmentCache_[cacheKey] : null;
+    // A filtered fallback belongs to the switchback generation it was read
+    // under; a replaced or reinstalled grid exposes its fallback afresh.
+    if (filtered &&
+        cached != null &&
+        cached._filteredGeneration != installed!._switchbackGeneration) {
+      assignmentCache_.remove(cacheKey);
+      cached = null;
+    }
     if (cached != null && !identical(cached, rejected)) {
       if (_isAssignmentCurrent(cached, custom, override, experiment)) {
         cached._resolvedAt = now ?? 0;
@@ -1688,6 +1696,9 @@ class Context {
     assignment.name = experimentName;
     assignment.eligible = true;
     assignment._resolvedAt = now ?? 0;
+    if (filtered) {
+      assignment._filteredGeneration = installed!._switchbackGeneration;
+    }
     // Within one period slot the serving unit and cluster key are read once:
     // a slot replaced in the same epoch, e.g. after setAttribute changed the
     // audience, keeps its cluster.
@@ -2217,10 +2228,14 @@ class Context {
       assignmentCache_.removeWhere((experimentName, assignment) {
         // Switchback slots are revalidated on their next resolution, which
         // keeps a slot's cluster key when only its traffic or rules changed.
+        if (assignment._filteredGeneration != null) {
+          final ExperimentVariables? installed = index[assignment.name];
+          return installed == null || !installed._switchback;
+        }
+        final ExperimentVariables? experiment = index[experimentName];
         if (assignment.overridden || assignment._switchback) {
           return false;
         }
-        final ExperimentVariables? experiment = index[experimentName];
         if (experiment == null) {
           return assignment.assigned || assignment._ruleOverride;
         }
@@ -2654,6 +2669,9 @@ class Assignment {
   // The clock reading of the latest resolution that returned this switchback
   // slot; its exposure is stamped with it.
   int _resolvedAt = 0;
+  // Set on the fallback a filtered lookup resolved for an installed
+  // switchback: that switchback's generation.
+  int? _filteredGeneration;
 }
 
 /// How a cached switchback slot resolved; see [switchbackResolutionForTest].

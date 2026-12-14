@@ -1135,6 +1135,49 @@ void main() {
     expect(await h.publishExposures(context), isEmpty);
   });
 
+  // A filtered fallback belongs to the installed switchback: removing and
+  // reinstalling it, or replacing its grid, exposes the fallback afresh,
+  // while an equivalent refresh keeps it deduplicated.
+  for (final transition in ['reinstall', 'replace', 'equivalent']) {
+    test('a filtered fallback is retired with its switchback ($transition)',
+        () async {
+      late _HookingContext context;
+      await h.create(dataOf([sb(2, hour)]),
+          subclass: (clock, config, data, provider, publisher, logger) =>
+              context = _HookingContext(
+                  clock, config, data, provider, publisher, logger,
+                  peekAfterSuper: 'getAssignment'));
+      h.clock.now = anchor + hour;
+      context.hideExperiment = true;
+      expect(context.getTreatment('exp_sb'), 0);
+      expect(await h.publishExposures(context), hasLength(1));
+      if (transition == 'reinstall') {
+        await h.refreshTo(context, []);
+        await h.refreshTo(context, [sb(2, hour)]);
+      } else {
+        await h.refreshTo(context,
+            [sb(2, hour)..iteration = transition == 'replace' ? 2 : 1]);
+      }
+      expect(context.getTreatment('exp_sb'), 0);
+      expect(await h.publishExposures(context),
+          hasLength(transition == 'equivalent' ? 0 : 1));
+    });
+  }
+
+  test('removing a filtered switchback drops its fallback slot', () async {
+    late _HookingContext context;
+    await h.create(dataOf([sb(2, hour)]),
+        subclass: (clock, config, data, provider, publisher, logger) =>
+            context = _HookingContext(
+                clock, config, data, provider, publisher, logger,
+                peekAfterSuper: 'getAssignment'));
+    context.hideExperiment = true;
+    context.getTreatment('exp_sb');
+    await h.refreshTo(context, []);
+    expect(context.assignmentCache_.keys.where((k) => k.startsWith('exp_sb')),
+        isEmpty);
+  });
+
   test('a lookup returning the newly installed grid reuses its exposure',
       () async {
     final replacement = sb(2, hour)..iteration = 2;
