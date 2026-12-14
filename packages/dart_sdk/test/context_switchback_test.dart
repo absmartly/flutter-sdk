@@ -2304,7 +2304,6 @@ void main() {
       late _HookingContext hooked;
       void Function(Context)? onPublish;
       final publisher = _CallbackPublisher((ctx) => onPublish?.call(ctx));
-      // exp_other is a unit experiment the override reads.
       await h.create(
           dataOf([sb(2, hour), asUnit(switchback(2, 'exp_other', 2, hour))]),
           subclass: (clock, config, data, provider, _, logger) => hooked =
@@ -2418,7 +2417,6 @@ void main() {
     ['getVariableValue', 'getAssignment', 'peekVariableValue'],
     ['getVariableValue', 'getVariableAssignment', 'peekTreatment'],
     ['getVariableValue', 'getVariableAssignment', 'peekVariableValue'],
-    // The override then reads another experiment directly too.
     ['getTreatment', 'getAssignment', 'peekTreatment then getAssignment'],
     ['getVariableValue', 'getAssignment', 'peekTreatment then getAssignment'],
     [

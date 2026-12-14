@@ -93,7 +93,6 @@ class ExposureCapture implements ContextEventLogger {
   final List<Exposure> exposures = [];
   // Runs inside the exposure event, as an app's logger may.
   void Function(Context context, Exposure exposure)? onExposure;
-  // Runs inside every event.
   void Function(Context context, EventType type, dynamic data)? onEvent;
 
   @override

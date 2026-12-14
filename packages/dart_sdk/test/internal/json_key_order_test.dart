@@ -181,8 +181,7 @@ void main() {
     }
   });
 
-  // An unrelated value nested deeper than the scanner can follow keeps the
-  // decoded order instead of failing the payload.
+  // A deeply nested unrelated value does not fail the payload.
   test('a deeply nested payload still decodes', () {
     final deep = '${'[' * 5000}${']' * 5000}';
     final payload = '{"experiments":['

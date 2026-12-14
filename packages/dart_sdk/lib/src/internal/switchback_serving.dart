@@ -87,7 +87,6 @@ class SwitchbackServing {
   SwitchbackServing at(final int readAt) =>
       SwitchbackServing._(status, unit, clusterKey, readAt);
 
-  // The same unit and key: the status follows from them.
   bool servesSameAs(final SwitchbackServing other) =>
       unit?.type == other.unit?.type && clusterKey == other.clusterKey;
 
@@ -101,12 +100,13 @@ class SwitchbackServing {
 
   // [sources] in declared order, for a readable cluster map. The declared
   // source order alone decides which unit serves: the source loop is the
-  // outer one.
+  // outer one. [read] gives the cluster key at a path (normalized, null for
+  // none) or [conflicting].
   static SwitchbackServing resolve(
       final List<SwitchbackSource> sources,
       final List<String>? allowedValues,
       final List<SwitchbackUnit> units,
-      final dynamic Function(SwitchbackAttributePath path) read) {
+      final Object? Function(SwitchbackAttributePath path) read) {
     SwitchbackUnit? first;
     SwitchbackUnit? serving;
     String? key;
@@ -117,12 +117,12 @@ class SwitchbackServing {
           continue;
         }
         first ??= unit;
-        final dynamic raw = read(source.path);
-        if (identical(raw, conflicting)) {
+        final Object? readKey = read(source.path);
+        if (identical(readKey, conflicting)) {
           disagreement = true;
           continue;
         }
-        final String? value = SwitchbackClusterKeys.normalize(raw);
+        final String? value = readKey as String?;
         if (value == null) {
           continue;
         }

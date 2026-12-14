@@ -21,7 +21,8 @@ void main() {
           SwitchbackAttributePath.parseSupported('session_store')!),
       SwitchbackSource(
           'user_id', SwitchbackAttributePath.parseSupported('user_store')!),
-    ], null, units, (path) => path.resolve(attributes));
+    ], null, units,
+        (path) => SwitchbackClusterKeys.normalize(path.resolve(attributes)));
 
     expect(serving.status, SwitchbackStatus.eligible);
     expect(serving.unit!.type, 'session_id');
