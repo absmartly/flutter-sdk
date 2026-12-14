@@ -1164,6 +1164,30 @@ void main() {
     });
   }
 
+  // A visible read that ends a stale epoch keeps the current generation's
+  // filtered fallback.
+  test('a stale epoch drop keeps the current filtered fallback', () async {
+    late _HookingContext context;
+    await h.create(dataOf([sb(2, hour)]),
+        subclass: (clock, config, data, provider, publisher, logger) =>
+            context = _HookingContext(
+                clock, config, data, provider, publisher, logger,
+                peekAfterSuper: 'getAssignment'));
+    h.clock.now = anchor + hour;
+    context.getTreatment('exp_sb');
+    await h.publishExposures(context);
+    await h.refreshTo(context, [sb(2, hour)..iteration = 2]);
+    context.hideExperiment = true;
+    expect(context.getTreatment('exp_sb'), 0);
+    expect(await h.publishExposures(context), hasLength(1));
+    context.hideExperiment = false;
+    context.getTreatment('exp_sb');
+    await h.publishExposures(context);
+    context.hideExperiment = true;
+    expect(context.getTreatment('exp_sb'), 0);
+    expect(await h.publishExposures(context), isEmpty);
+  });
+
   test('removing a filtered switchback drops its fallback slot', () async {
     late _HookingContext context;
     await h.create(dataOf([sb(2, hour)]),

@@ -1213,8 +1213,6 @@ class Context {
       for (final int period in epoch.periods) {
         assignmentCache_.remove(_switchbackCacheKey(experimentName, period));
       }
-      assignmentCache_
-          .remove('$experimentName$_switchbackKeySeparator$_filteredSlot');
       assignmentCache_.remove(experimentName);
     }
   }
