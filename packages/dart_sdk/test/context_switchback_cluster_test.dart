@@ -12,8 +12,6 @@ import 'switchback_test_support.dart';
 
 const bool isWeb = identical(0, 0.0);
 
-// 3 arms over 12 periods: two keys in different buckets are told apart by
-// their schedules.
 const int arms = 3;
 
 Experiment attributeSwitchback(String path) =>

@@ -123,8 +123,8 @@ class _OverridingContext extends Context {
 }
 
 // A class that implements Context and answers every other member with null.
-// The SDK's library-private capture fields are never forwarded to its
-// noSuchMethod, so TreatmentBuilder falls back to its public reads.
+// The SDK's capture state is outside the object, so TreatmentBuilder falls
+// back to its public reads.
 class _LenientContext implements Context {
   @override
   bool isReady() => true;

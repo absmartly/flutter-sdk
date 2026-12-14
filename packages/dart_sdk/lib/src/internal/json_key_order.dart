@@ -142,22 +142,22 @@ class _Scanner {
       }
       final int e = json.codeUnitAt(i++);
       switch (e) {
-        case 0x6e: // n
+        case 0x6e:
           out.writeCharCode(0x0a);
           break;
-        case 0x74: // t
+        case 0x74:
           out.writeCharCode(0x09);
           break;
-        case 0x72: // r
+        case 0x72:
           out.writeCharCode(0x0d);
           break;
-        case 0x62: // b
+        case 0x62:
           out.writeCharCode(0x08);
           break;
-        case 0x66: // f
+        case 0x66:
           out.writeCharCode(0x0c);
           break;
-        case 0x75: // u
+        case 0x75:
           if (i + 4 > json.length) {
             fail();
           }

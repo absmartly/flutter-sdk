@@ -372,7 +372,8 @@ class Context {
     // directly by the caller of exposedTreatmentWithVariables supplies its
     // variables.
     final _Guard guard = _guard;
-    final bool direct = guard.depth == guard.captureDepth;
+    final _Capture? capture = guard.capture;
+    final bool direct = capture != null && guard.depth == capture.depth;
     _guard.depth++;
     final int variant;
     try {
@@ -396,8 +397,8 @@ class Context {
       variant = assignment.variant;
       // Read here too, at the depth of this call, in case an Assignment a
       // subclass returns computes them.
-      if (direct && guard.capturingName == experimentName) {
-        guard.captured.add(MapEntry(variant, assignment.variables));
+      if (direct && capture.name == experimentName) {
+        capture.reads.add(MapEntry(variant, assignment.variables));
       }
     } finally {
       _guard.depth--;
@@ -1144,13 +1145,17 @@ class Context {
     if (latest.isEmpty) {
       return null;
     }
-    final Iterable<String?> keys = latest.values.map((attribute) =>
-        SwitchbackClusterKeys.normalize(
-            path.resolveAttribute(attribute.value)));
-    final String? key = keys.first;
-    return keys.skip(1).every((other) => other == key)
-        ? key
-        : SwitchbackServing.conflicting;
+    final Iterator<Attribute> candidates = latest.values.iterator..moveNext();
+    final String? key = SwitchbackClusterKeys.normalize(
+        path.resolveAttribute(candidates.current.value));
+    while (candidates.moveNext()) {
+      if (SwitchbackClusterKeys.normalize(
+              path.resolveAttribute(candidates.current.value)) !=
+          key) {
+        return SwitchbackServing.conflicting;
+      }
+    }
+    return key;
   }
 
   // The seed of the switchback draw: (seedHi << 32) | (seedLo & 0xffffffff),
@@ -1597,7 +1602,6 @@ class Context {
     }
   }
 
-  // Read through a field on the SDK's own reads.
   late final _Guard _guard = _guardOf(this);
 
   int? _lookupNow;
@@ -2675,45 +2679,31 @@ class _HoldoutAssignment {
 /// Java, which gives no pairing guarantee.
 MapEntry<int, Map<String, dynamic>> exposedTreatmentWithVariables(
     final Context context, final String experimentName) {
-  final _Capture outer = _startCapture(context, experimentName);
   final _Guard guard = _guardOf(context);
+  final _Capture? outer = guard.capture;
+  final _Capture capture = _Capture(experimentName, guard.depth);
+  guard.capture = capture;
   try {
     final int variant = context.getTreatment(experimentName);
     // The variables of a read that resolved the variant returned, so the pair
     // is consistent however many reads an override or a logger makes.
     final MapEntry<int, Map<String, dynamic>>? resolved =
-        guard.captured.lastWhereOrNull((captured) => captured.key == variant);
+        capture.reads.lastWhereOrNull((read) => read.key == variant);
     return resolved ??
         MapEntry(variant, context.getAssignment(experimentName).variables);
   } finally {
-    guard.capturingName = outer.name;
-    guard.captured = outer.captured;
-    guard.captureDepth = outer.depth;
+    guard.capture = outer;
   }
 }
 
-// The capture state of an enclosing exposedTreatmentWithVariables call (one
-// made by a logger during a read), restored when the inner call ends.
+// One exposedTreatmentWithVariables call, restored as a unit when a nested
+// call made by a logger ends.
 class _Capture {
-  _Capture(this.name, this.captured, this.depth);
+  _Capture(this.name, this.depth);
 
-  final String? name;
-  final List<MapEntry<int, Map<String, dynamic>>> captured;
+  final String name;
   final int depth;
-}
-
-// Starts recording the reads of [experimentName] and returns the state it
-// replaced. A class that implements Context in another library never runs
-// the SDK's getTreatment, so nothing is recorded and its variables are read
-// through getAssignment.
-_Capture _startCapture(final Context context, final String experimentName) {
-  final _Guard guard = _guardOf(context);
-  final _Capture outer =
-      _Capture(guard.capturingName, guard.captured, guard.captureDepth);
-  guard.capturingName = experimentName;
-  guard.captured = [];
-  guard.captureDepth = guard.depth;
-  return outer;
+  final List<MapEntry<int, Map<String, dynamic>>> reads = [];
 }
 
 // The capture state of one context, kept outside the object so the SDK's
@@ -2723,13 +2713,11 @@ _Capture _startCapture(final Context context, final String experimentName) {
 // reach code a subclass or a callback supplies (overridden methods, the
 // event logger, the publisher, the data provider) runs one level deeper, so
 // only a getTreatment made directly by the caller of
-// exposedTreatmentWithVariables is at [captureDepth] and supplies its
+// exposedTreatmentWithVariables is at its capture depth and supplies its
 // variables.
 class _Guard {
   int depth = 0;
-  int captureDepth = 0;
-  String? capturingName;
-  List<MapEntry<int, Map<String, dynamic>>> captured = const [];
+  _Capture? capture;
   // The assignments the SDK's getAssignment (or getVariableAssignment)
   // returned, with their clock readings, while a read that exposes one has a
   // frame open at the depth they were called at. That read takes the first
