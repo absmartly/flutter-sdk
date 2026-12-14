@@ -5,6 +5,10 @@
 import 'dart:async';
 import 'dart:typed_data';
 
+import 'package:absmartly_dart/src/ab_smartly.dart';
+import 'package:absmartly_dart/src/absmartly_sdk_config.dart';
+import 'package:absmartly_dart/src/client.dart';
+import 'package:absmartly_dart/src/client_config.dart';
 import 'package:absmartly_dart/src/audience_matcher.dart';
 import 'package:absmartly_dart/src/context.dart';
 import 'package:absmartly_dart/src/context_config.dart';
@@ -13,6 +17,7 @@ import 'package:absmartly_dart/src/context_event_logger.dart';
 import 'package:absmartly_dart/src/context_publisher.dart';
 import 'package:absmartly_dart/src/default_audience_deserializer.dart';
 import 'package:absmartly_dart/src/default_variable_parser.dart';
+import 'package:absmartly_dart/src/http_client.dart';
 import 'package:absmartly_dart/src/java/time/clock.dart';
 import 'package:absmartly_dart/src/internal/context_counters.dart';
 import 'package:absmartly_dart/src/internal/hashing/hashing.dart';
@@ -2375,6 +2380,107 @@ void main() {
     expect(treatment.value, {'sb.arm': 1});
   });
 
+  for (final entry in ['createContext', 'getContextData', 'setUnits']) {
+    test('$entry callbacks never supply the treatment variables', () async {
+      final original = sb(2, hour);
+      late _HookingContext hooked;
+      await h.create(dataOf([original]),
+          subclass: (clock, config, data, provider, publisher, logger) =>
+              hooked = _HookingContext(
+                  clock, config, data, provider, publisher, logger,
+                  thenCall: 'other context'));
+      h.clock.now = anchor + hour + 10;
+      expect(expected2Arms[1], 1);
+
+      MapEntry<int, Map<String, dynamic>>? loggerRead;
+      void independentRead() {
+        final reconfigured = sb(2, hour)..iteration = 2;
+        reconfigured.variants[1] =
+            ExperimentVariant(name: 'B', config: '{"sb.arm":99}');
+        hooked.setData(dataOf([reconfigured]));
+        try {
+          final variant = hooked.getTreatment('exp_sb');
+          loggerRead =
+              MapEntry(variant, hooked.getAssignment('exp_sb').variables);
+        } finally {
+          hooked.setData(dataOf([original]));
+        }
+      }
+
+      final config = ContextConfig.create()..setPublishDelay(-1);
+      Future<void>? ready;
+      hooked.afterCall = () {
+        if (entry == 'setUnits') {
+          final context = _ConstructorHookContext(config, independentRead);
+          ready = context.waitUntilReady();
+        } else {
+          final sdk = ABSmartly(ABSmartlyConfig.create(
+              client: Client.create(
+                  ClientConfig.create(
+                      endpoint: 'https://example.invalid',
+                      apiKey: 'test',
+                      application: 'app',
+                      environment: 'test'),
+                  httpClient: _UnusedHttpClient()),
+              contextDataProvider: _CallbackDataProvider(independentRead),
+              contextEventHandler: RecordingPublisher()));
+          ready = entry == 'createContext'
+              ? sdk.createContext(config).waitUntilReady()
+              : sdk.getContextData().then<void>((_) {});
+        }
+      };
+      final treatment = exposedTreatmentWithVariables(hooked, 'exp_sb');
+      expect(loggerRead?.key, 1);
+      expect(loggerRead?.value, {'sb.arm': 99});
+      expect(treatment.key, 1);
+      expect(treatment.value, {'sb.arm': 1});
+      await ready;
+    });
+  }
+
+  for (final variable in [true, false]) {
+    test('a cross-context logger reads its own clock (variable: $variable)',
+        () async {
+      final otherHarness = Harness();
+      final other = await otherHarness.create(dataOf([sb(2, hour)]));
+      late _HookingContext hooked;
+      await h.create(dataOf([sb(2, hour)]),
+          subclass: (clock, config, data, provider, publisher, logger) =>
+              hooked = _HookingContext(
+                  clock, config, data, provider, publisher, logger,
+                  hookIn: 'getAssignment', peekAfterSuper: 'getAssignment'));
+      final start = variable ? anchor + hour - 1 : anchor + 10;
+      final nestedAt = variable ? anchor + hour : start;
+      final exposedAt = variable ? start : anchor + 30;
+      int? nestedVariant;
+      int? nestedAtObserved;
+      var fired = false;
+      otherHarness.capture.onEvent = (_, type, __) {
+        if (type == EventType.goal) {
+          nestedVariant = hooked.getAssignment('exp_sb').variant;
+          nestedAtObserved = h.clock.now;
+        }
+      };
+      hooked.onLookup = (_) {
+        if (fired) return;
+        fired = true;
+        h.clock.now = nestedAt;
+        other.track('goal', null);
+        h.clock.now = variable ? nestedAt : exposedAt;
+      };
+      h.clock.now = start;
+      expect(
+          variable
+              ? hooked.getVariableValue('sb.arm', -1)
+              : hooked.getTreatment('exp_sb'),
+          expected2Arms[0]);
+      expect(nestedVariant, expected2Arms[variable ? 1 : 0]);
+      expect(nestedAtObserved, nestedAt);
+      expect(await h.publishExposures(hooked),
+          [exposure(1, 'exp_sb', expected2Arms[0], exposedAt)]);
+    });
+  }
+
   // An Assignment a getAssignment override returns may compute its variant
   // (a getter). It is read within the treatment read, so a read the getter
   // makes is nested and never supplies the returned treatment's variables.
@@ -2924,4 +3030,39 @@ class _SyncProvider implements ContextDataProvider {
   @override
   Completer<ContextData> getContextData() =>
       pending = Completer<ContextData>.sync();
+}
+
+class _CallbackDataProvider implements ContextDataProvider {
+  _CallbackDataProvider(this.read);
+  final void Function() read;
+  @override
+  Completer<ContextData> getContextData() {
+    read();
+    return Completer<ContextData>()..complete(ContextData());
+  }
+}
+
+class _ConstructorHookContext extends Context {
+  _ConstructorHookContext(ContextConfig config, this.read)
+      : super(
+            MutableClock(anchor),
+            config,
+            Completer<ContextData>()..complete(ContextData()),
+            QueuedDataProvider(),
+            RecordingPublisher(),
+            DefaultVariableParser(),
+            AudienceMatcher(DefaultAudienceDeserializer()),
+            null);
+  final void Function() read;
+  @override
+  void setUnits(Map<String, String> units) {
+    read();
+    super.setUnits(units);
+  }
+}
+
+class _UnusedHttpClient implements HTTPClient {
+  @override
+  dynamic noSuchMethod(Invocation invocation) =>
+      throw UnsupportedError('Unexpected HTTP call: ${invocation.memberName}');
 }

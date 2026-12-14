@@ -12,6 +12,7 @@ import 'context_data_provider.dart';
 import 'context_publisher.dart';
 import 'context_event_logger.dart';
 import 'internal/context_counters.dart';
+import 'internal/sdk_call_depth.dart';
 import 'internal/unit_values.dart';
 import 'internal/hashing/hashing.dart';
 import 'internal/java_trim.dart';
@@ -58,79 +59,84 @@ class Context {
       ContextEventLogger? eventLogger,
       {String? application,
       String? environment}) {
-    clock_ = clock;
+    ++sdkCallDepth;
+    try {
+      clock_ = clock;
 
-    publishDelay_ = config.getPublishDelay();
-    refreshInterval_ = config.getRefreshInterval();
-    eventHandler_ = eventHandler;
-    dataProvider_ = dataProvider;
-    variableParser_ = variableParser;
-    audienceMatcher_ = audienceMatcher;
-    eventLogger_ = eventLogger;
+      publishDelay_ = config.getPublishDelay();
+      refreshInterval_ = config.getRefreshInterval();
+      eventHandler_ = eventHandler;
+      dataProvider_ = dataProvider;
+      variableParser_ = variableParser;
+      audienceMatcher_ = audienceMatcher;
+      eventLogger_ = eventLogger;
 
-    // System attributes (the application and environment names configured on
-    // the client) are always evaluated by audiences, no opt-in. The collector
-    // attaches the same values to every exposure server-side, so nothing extra
-    // is published. Skip null/empty values so a missing config leaves the key
-    // out of the evaluation map.
-    if ((application != null) && application.isNotEmpty) {
-      _systemAttributes["application"] = application;
-    }
-    if ((environment != null) && environment.isNotEmpty) {
-      _systemAttributes["environment"] = environment;
-      _environmentName = environment;
-    }
-
-    final Map<String, String> configUnits = config.getUnits();
-    setUnits(configUnits);
-    // Numeric UIDs reach setUnits() in their string form, as in 2.1, so a
-    // subclass overriding setUnits(Map<String, String>) still works; keep the
-    // numbers they were set as for hashing.
-    for (final unitType in configUnits.keys) {
-      final Object? uid = unitValue(configUnits, unitType);
-      if (uid is num && units_[unitType] == uid.toString()) {
-        _setUnitValue(unitType, uid);
+      // System attributes (the application and environment names configured on
+      // the client) are always evaluated by audiences, no opt-in. The collector
+      // attaches the same values to every exposure server-side, so nothing extra
+      // is published. Skip null/empty values so a missing config leaves the key
+      // out of the evaluation map.
+      if ((application != null) && application.isNotEmpty) {
+        _systemAttributes["application"] = application;
       }
+      if ((environment != null) && environment.isNotEmpty) {
+        _systemAttributes["environment"] = environment;
+        _environmentName = environment;
+      }
+
+      final Map<String, String> configUnits = config.getUnits();
+      setUnits(configUnits);
+      // Numeric UIDs reach setUnits() in their string form, as in 2.1, so a
+      // subclass overriding setUnits(Map<String, String>) still works; keep the
+      // numbers they were set as for hashing.
+      for (final unitType in configUnits.keys) {
+        final Object? uid = unitValue(configUnits, unitType);
+        if (uid is num && units_[unitType] == uid.toString()) {
+          _setUnitValue(unitType, uid);
+        }
+      }
+      setAttributes(config.getAttributes());
+      setOverrides(config.getOverrides());
+      setCustomAssignments(config.getCustomAssignments());
+
+      readyFuture_ = Completer<void>();
+      // The callbacks run one level deeper too: a future completed
+      // synchronously may run them inside a capture.
+      dataFuture.future.then((data) {
+        ++sdkCallDepth;
+        try {
+          // As in 2.1, ready carries the fetched data, even when a setData
+          // override installs something else; a refresh that won carries its
+          // own.
+          final bool refreshWon = _refreshInstalled;
+          if (!refreshWon) {
+            setData(data);
+          }
+          _completeReady();
+
+          _logEvent(EventType.ready, refreshWon ? data_ : data);
+
+          if (!_refreshInstalled && getPendingCount() > 0) {
+            setTimeout();
+          }
+        } finally {
+          --sdkCallDepth;
+        }
+      }).catchError((exception) {
+        ++sdkCallDepth;
+        try {
+          if (!_refreshInstalled) {
+            setDataFailed(exception);
+          }
+          _completeReady();
+          _logError(exception);
+        } finally {
+          --sdkCallDepth;
+        }
+      });
+    } finally {
+      --sdkCallDepth;
     }
-    setAttributes(config.getAttributes());
-    setOverrides(config.getOverrides());
-    setCustomAssignments(config.getCustomAssignments());
-
-    readyFuture_ = Completer<void>();
-    // The callbacks run one level deeper too: a future completed
-    // synchronously may run them inside a capture.
-    dataFuture.future.then((data) {
-      _guard.enter();
-      try {
-        // As in 2.1, ready carries the fetched data, even when a setData
-        // override installs something else; a refresh that won carries its
-        // own.
-        final bool refreshWon = _refreshInstalled;
-        if (!refreshWon) {
-          setData(data);
-        }
-        _completeReady();
-
-        _logEvent(EventType.ready, refreshWon ? data_ : data);
-
-        if (!_refreshInstalled && getPendingCount() > 0) {
-          setTimeout();
-        }
-      } finally {
-        _guard.leave();
-      }
-    }).catchError((exception) {
-      _guard.enter();
-      try {
-        if (!_refreshInstalled) {
-          setDataFailed(exception);
-        }
-        _completeReady();
-        _logError(exception);
-      } finally {
-        _guard.leave();
-      }
-    });
   }
 
   void _completeReady() {
@@ -159,12 +165,12 @@ class Context {
 
   Future<Context> waitUntilReady() async {
     final Completer<void>? ready = readyFuture_;
-    _guard.enter();
+    ++sdkCallDepth;
     final bool readyNow;
     try {
       readyNow = isReady();
     } finally {
-      _guard.leave();
+      --sdkCallDepth;
     }
     if (readyNow || ready == null) {
       return Future.value(this);
@@ -176,25 +182,25 @@ class Context {
   }
 
   List<String> getExperiments() {
-    _guard.enter();
+    ++sdkCallDepth;
     try {
       checkReady(true);
 
       return List.generate(
           data_!.experiments.length, (index) => data_!.experiments[index].name);
     } finally {
-      _guard.leave();
+      --sdkCallDepth;
     }
   }
 
   ContextData getData() {
-    _guard.enter();
+    ++sdkCallDepth;
     try {
       checkReady(true);
 
       return data_!;
     } finally {
-      _guard.leave();
+      --sdkCallDepth;
     }
   }
 
@@ -207,24 +213,24 @@ class Context {
   }
 
   void setOverrides(Map<String, int> overrides) {
-    _guard.enter();
+    ++sdkCallDepth;
     try {
       for (final entry in overrides.entries) {
         setOverride(entry.key, entry.value);
       }
     } finally {
-      _guard.leave();
+      --sdkCallDepth;
     }
   }
 
   void setCustomAssignment(String experimentName, int variant) {
-    _guard.enter();
+    ++sdkCallDepth;
     try {
       checkNotClosed();
 
       cassignments_[experimentName] = variant;
     } finally {
-      _guard.leave();
+      --sdkCallDepth;
     }
   }
 
@@ -233,13 +239,13 @@ class Context {
   }
 
   void setCustomAssignments(Map<String, int> customAssignments) {
-    _guard.enter();
+    ++sdkCallDepth;
     try {
       for (final entry in customAssignments.entries) {
         setCustomAssignment(entry.key, entry.value);
       }
     } finally {
-      _guard.leave();
+      --sdkCallDepth;
     }
   }
 
@@ -252,7 +258,7 @@ class Context {
   /// Sets the UID of [unitType]. [uid] is a [String] or a [num]; a number
   /// keeps its type for hashing (JS context.ts unit()).
   void setUnit(final String unitType, covariant final Object uid) {
-    _guard.enter();
+    ++sdkCallDepth;
     try {
       checkNotClosed();
 
@@ -276,7 +282,7 @@ class Context {
 
       _invalidateAssignmentsPinnedWithMissingUnit(unitType);
     } finally {
-      _guard.leave();
+      --sdkCallDepth;
     }
   }
 
@@ -312,13 +318,13 @@ class Context {
       setUnitValue(units_, unitType, uid);
 
   void setUnits(Map<String, String> units) {
-    _guard.enter();
+    ++sdkCallDepth;
     try {
       for (final entry in units.entries) {
         setUnit(entry.key, entry.value);
       }
     } finally {
-      _guard.leave();
+      --sdkCallDepth;
     }
   }
 
@@ -334,7 +340,7 @@ class Context {
   }
 
   void setAttribute(String name, dynamic value) {
-    _guard.enter();
+    ++sdkCallDepth;
     try {
       checkNotClosed();
 
@@ -342,7 +348,7 @@ class Context {
           .add(Attribute(name: name, value: value, setAt: clock_.millis()));
       _attrsSeq++;
     } finally {
-      _guard.leave();
+      --sdkCallDepth;
     }
   }
 
@@ -356,13 +362,13 @@ class Context {
   }
 
   void setAttributes(final Map<String, dynamic> attributes) {
-    _guard.enter();
+    ++sdkCallDepth;
     try {
       for (final entry in attributes.entries) {
         setAttribute(entry.key, entry.value);
       }
     } finally {
-      _guard.leave();
+      --sdkCallDepth;
     }
   }
 
@@ -373,8 +379,8 @@ class Context {
     // variables.
     final _Guard guard = _guard;
     final _Capture? capture = guard.capture;
-    final bool direct = capture != null && _sdkCallDepth == capture.depth;
-    _guard.enter();
+    final bool direct = capture != null && sdkCallDepth == capture.depth;
+    ++sdkCallDepth;
     final int variant;
     try {
       checkReady(true);
@@ -382,7 +388,7 @@ class Context {
       final int? resolvedAt;
       final int outerDepth = guard.frameDepth;
       final int outerStart = guard.frameStart;
-      guard.open(guard.depth);
+      guard.open(sdkCallDepth);
       try {
         assignment = getAssignment(experimentName);
         resolvedAt = guard.take(assignment);
@@ -400,7 +406,7 @@ class Context {
         capture.variablesByVariant[variant] = assignment.variables;
       }
     } finally {
-      _guard.leave();
+      --sdkCallDepth;
     }
 
     return variant;
@@ -516,18 +522,18 @@ class Context {
   }
 
   int peekTreatment(final String experimentName) {
-    _guard.enter();
+    ++sdkCallDepth;
     try {
       checkReady(true);
 
       return getAssignment(experimentName).variant;
     } finally {
-      _guard.leave();
+      --sdkCallDepth;
     }
   }
 
   Map<String, List<String>> getVariableKeys() {
-    _guard.enter();
+    ++sdkCallDepth;
     try {
       checkReady(true);
 
@@ -541,12 +547,12 @@ class Context {
       });
       return variableKeys;
     } finally {
-      _guard.leave();
+      --sdkCallDepth;
     }
   }
 
   dynamic getVariableValue(final String key, final dynamic defaultValue) {
-    _guard.enter();
+    ++sdkCallDepth;
     try {
       checkReady(true);
 
@@ -558,7 +564,7 @@ class Context {
       int? resolvedAt;
       final int outerDepth = guard.frameDepth;
       final int outerStart = guard.frameStart;
-      guard.open(guard.depth);
+      guard.open(sdkCallDepth);
       try {
         assignment = getVariableAssignment(key);
         if (assignment != null) {
@@ -580,12 +586,12 @@ class Context {
       }
       return defaultValue;
     } finally {
-      _guard.leave();
+      --sdkCallDepth;
     }
   }
 
   dynamic peekVariableValue(final String key, final dynamic defaultValue) {
-    _guard.enter();
+    ++sdkCallDepth;
     try {
       checkReady(true);
 
@@ -600,12 +606,12 @@ class Context {
       }
       return defaultValue;
     } finally {
-      _guard.leave();
+      --sdkCallDepth;
     }
   }
 
   void track(final String goalName, final Map<String, dynamic>? properties) {
-    _guard.enter();
+    ++sdkCallDepth;
     try {
       checkNotClosed();
 
@@ -622,18 +628,18 @@ class Context {
 
       setTimeout();
     } finally {
-      _guard.leave();
+      --sdkCallDepth;
     }
   }
 
   Future<void> publish() {
-    _guard.enter();
+    ++sdkCallDepth;
     try {
       checkNotClosed();
 
       return flush();
     } finally {
-      _guard.leave();
+      --sdkCallDepth;
     }
   }
 
@@ -642,11 +648,11 @@ class Context {
   }
 
   Future<void> refresh() {
-    _guard.enter();
+    ++sdkCallDepth;
     try {
       return _refresh();
     } finally {
-      _guard.leave();
+      --sdkCallDepth;
     }
   }
 
@@ -681,7 +687,7 @@ class Context {
         // Run one level deeper: a provider's future completed synchronously
         // may run this inside a capture.
         dataProvider_.getContextData().future.then((data) {
-          _guard.enter();
+          ++sdkCallDepth;
           try {
             // The initial load failed while this refresh was in flight: a
             // failed context stays failed, as a refresh started after the
@@ -720,14 +726,14 @@ class Context {
               setTimeout();
             }
           } finally {
-            _guard.leave();
+            --sdkCallDepth;
           }
         }, onError: (error) {
-          _guard.enter();
+          ++sdkCallDepth;
           try {
             fail(error);
           } finally {
-            _guard.leave();
+            --sdkCallDepth;
           }
         });
       } catch (error) {
@@ -757,7 +763,7 @@ class Context {
   /// does not mean [isClosed]. That future may be ignored without raising an
   /// unhandled error; a caller that awaits it still sees the failure.
   Future<void> close() {
-    _guard.enter();
+    ++sdkCallDepth;
     try {
       if (closed_) {
         return Future.value();
@@ -837,7 +843,7 @@ class Context {
       sent.then((_) {}, onError: (_) {});
       return sent;
     } finally {
-      _guard.leave();
+      --sdkCallDepth;
     }
   }
 
@@ -854,11 +860,11 @@ class Context {
   // keep the call running. Inside the publisher, sends at once, since the
   // pending publish may itself wait for this one.
   Future<void> flush() {
-    _guard.enter();
+    ++sdkCallDepth;
     try {
       return _flush(true);
     } finally {
-      _guard.leave();
+      --sdkCallDepth;
     }
   }
 
@@ -983,7 +989,7 @@ class Context {
   }
 
   void checkReady(final bool expectNotClosed) {
-    _guard.enter();
+    ++sdkCallDepth;
     try {
       if (!isReady()) {
         throw Exception("ABSmartly Context is not yet ready");
@@ -991,7 +997,7 @@ class Context {
         checkNotClosed();
       }
     } finally {
-      _guard.leave();
+      --sdkCallDepth;
     }
   }
 
@@ -1559,7 +1565,7 @@ class Context {
     // getAssignment or getExperiment override, or an event hook) reads the
     // clock itself.
     int? now;
-    if (experimentName == _lookupFor && _guard.depth == _lookupDepth) {
+    if (experimentName == _lookupFor && sdkCallDepth == _lookupDepth) {
       now = _lookupNow;
       _lookupFor = null;
       _lookupNow = null;
@@ -1571,8 +1577,8 @@ class Context {
     // getExperiment, as 2.x did, so an override that hides an experiment
     // applies to a warm slot too.
     final _Guard guard = _guard;
-    final int depth = guard.depth;
-    _guard.enter();
+    final int depth = sdkCallDepth;
+    ++sdkCallDepth;
     try {
       final ExperimentVariables? experiment = getExperiment(experimentName);
       Assignment? rejected;
@@ -1592,7 +1598,7 @@ class Context {
       guard.record(depth, assignment, assignment._resolvedAt);
       return assignment;
     } finally {
-      _guard.leave();
+      --sdkCallDepth;
     }
   }
 
@@ -1862,8 +1868,8 @@ class Context {
   }
 
   Assignment? getVariableAssignment(final String key) {
-    final int depth = _guard.depth;
-    _guard.enter();
+    final int depth = sdkCallDepth;
+    ++sdkCallDepth;
     try {
       final List<ExperimentVariables>? keyExperimentVariables =
           getVariableExperiments(key);
@@ -1887,7 +1893,7 @@ class Context {
       }
       return null;
     } finally {
-      _guard.leave();
+      --sdkCallDepth;
     }
   }
 
@@ -1902,7 +1908,7 @@ class Context {
     final int outerDepth = _lookupDepth;
     _lookupNow = now;
     _lookupFor = experimentName;
-    _lookupDepth = _guard.depth;
+    _lookupDepth = sdkCallDepth;
     final _Guard guard = _guard;
     final int outerFrameDepth = guard.frameDepth;
     final int outerFrameStart = guard.frameStart;
@@ -1990,7 +1996,7 @@ class Context {
   }
 
   void setTimeout() {
-    _guard.enter();
+    ++sdkCallDepth;
     try {
       if (isReady() && publishDelay_ >= 0) {
         timeout_ ??= Timer(Duration(milliseconds: publishDelay_), () {
@@ -2000,7 +2006,7 @@ class Context {
         });
       }
     } finally {
-      _guard.leave();
+      --sdkCallDepth;
     }
   }
 
@@ -2012,7 +2018,7 @@ class Context {
   }
 
   void setRefreshTimer() {
-    _guard.enter();
+    ++sdkCallDepth;
     try {
       if ((refreshInterval_ > 0) &&
           (refreshTimer_ == null) &&
@@ -2031,7 +2037,7 @@ class Context {
         });
       }
     } finally {
-      _guard.leave();
+      --sdkCallDepth;
     }
   }
 
@@ -2043,7 +2049,7 @@ class Context {
   }
 
   void setData(final ContextData data) {
-    _guard.enter();
+    ++sdkCallDepth;
     try {
       final Map<String, ExperimentVariables> index = {};
       final Map<String, List<ExperimentVariables>> indexVariables = {};
@@ -2164,7 +2170,7 @@ class Context {
 
       setRefreshTimer();
     } finally {
-      _guard.leave();
+      --sdkCallDepth;
     }
   }
 
@@ -2194,12 +2200,12 @@ class Context {
   // _logEvent/_logError swallow observer exceptions).
   void logEvent(EventType event, dynamic data) {
     // A read the logger makes is nested too, whoever called logEvent.
-    _guard.enter();
+    ++sdkCallDepth;
     try {
       eventLogger_?.handleEvent(this, event, data);
     } catch (_) {
     } finally {
-      _guard.leave();
+      --sdkCallDepth;
     }
   }
 
@@ -2208,29 +2214,29 @@ class Context {
   // super, or the configured logger's) are nested, so they never supply the
   // variables of an exposedTreatmentWithVariables in progress.
   void _logEvent(final EventType event, final dynamic data) {
-    _guard.enter();
+    ++sdkCallDepth;
     try {
       logEvent(event, data);
     } finally {
-      _guard.leave();
+      --sdkCallDepth;
     }
   }
 
   void _logError(final dynamic error) {
-    _guard.enter();
+    ++sdkCallDepth;
     try {
       logError(error);
     } finally {
-      _guard.leave();
+      --sdkCallDepth;
     }
   }
 
   void logError(error) {
-    _guard.enter();
+    ++sdkCallDepth;
     try {
       logEvent(EventType.error, error);
     } finally {
-      _guard.leave();
+      --sdkCallDepth;
     }
   }
 
@@ -2318,13 +2324,13 @@ extension ContextExtensions on Context {
   /// Sets several units at once, each a [String] or a [num].
   /// [Context.setUnits] keeps its 2.1 `Map<String, String>` parameter.
   void setUnitValues(final Map<String, Object> units) {
-    _enter(this);
+    ++sdkCallDepth;
     try {
       for (final entry in units.entries) {
         setUnit(entry.key, entry.value);
       }
     } finally {
-      _leave(this);
+      --sdkCallDepth;
     }
   }
 
@@ -2335,31 +2341,31 @@ extension ContextExtensions on Context {
 
   /// Same as [Context.isClosed].
   bool isFinalized() {
-    _enter(this);
+    ++sdkCallDepth;
     try {
       return isClosed();
     } finally {
-      _leave(this);
+      --sdkCallDepth;
     }
   }
 
   /// Same as [Context.isClosing].
   bool isFinalizing() {
-    _enter(this);
+    ++sdkCallDepth;
     try {
       return isClosing();
     } finally {
-      _leave(this);
+      --sdkCallDepth;
     }
   }
 
   /// Same as [Context.close].
   Future<void> finalize() {
-    _enter(this);
+    ++sdkCallDepth;
     try {
       return close();
     } finally {
-      _leave(this);
+      --sdkCallDepth;
     }
   }
 
@@ -2367,7 +2373,7 @@ extension ContextExtensions on Context {
   /// from [Context.getUnit], so a subclass that overrides it is honoured; a
   /// number is restored only while it matches that UID.
   Object? getUnitValue(final String unitType) {
-    _enter(this);
+    ++sdkCallDepth;
     try {
       final Context self = this;
       final Object? value = unitValue(self.units_, unitType);
@@ -2377,13 +2383,13 @@ extension ContextExtensions on Context {
       }
       return (value is num && value.toString() == uid) ? value : uid;
     } finally {
-      _leave(this);
+      --sdkCallDepth;
     }
   }
 
   /// Every unit from [Context.getUnits], numbers included.
   Map<String, Object> getUnitValues() {
-    _enter(this);
+    ++sdkCallDepth;
     try {
       final Context self = this;
       final Map<String, String> units = self.units_;
@@ -2393,12 +2399,12 @@ extension ContextExtensions on Context {
             unitType, (value is num && value.toString() == uid) ? value : uid);
       });
     } finally {
-      _leave(this);
+      --sdkCallDepth;
     }
   }
 
   Set<String> getCustomFieldKeys() {
-    _enter(this);
+    ++sdkCallDepth;
     try {
       checkReady(true);
 
@@ -2407,12 +2413,12 @@ extension ContextExtensions on Context {
           for (final field in experiment.customFieldValues ?? []) field.name,
       };
     } finally {
-      _leave(this);
+      --sdkCallDepth;
     }
   }
 
   dynamic getCustomFieldValue(final String experimentName, final String key) {
-    _enter(this);
+    ++sdkCallDepth;
     try {
       checkReady(true);
 
@@ -2442,19 +2448,19 @@ extension ContextExtensions on Context {
           return null;
       }
     } finally {
-      _leave(this);
+      --sdkCallDepth;
     }
   }
 
   String? getCustomFieldValueType(
       final String experimentName, final String key) {
-    _enter(this);
+    ++sdkCallDepth;
     try {
       checkReady(true);
 
       return _customField(experimentName, key)?.type;
     } finally {
-      _leave(this);
+      --sdkCallDepth;
     }
   }
 
@@ -2674,7 +2680,7 @@ MapEntry<int, Map<String, dynamic>> exposedTreatmentWithVariables(
     final Context context, final String experimentName) {
   final _Guard guard = _guardOf(context);
   final _Capture? outer = guard.capture;
-  final _Capture capture = _Capture(experimentName, _sdkCallDepth);
+  final _Capture capture = _Capture(experimentName, sdkCallDepth);
   guard.capture = capture;
   try {
     final int variant = context.getTreatment(experimentName);
@@ -2699,25 +2705,9 @@ class _Capture {
   final Map<int, Map<String, dynamic>> variablesByVariant = {};
 }
 
-// A documented hook can read a different context, so pairing tracks the
-// synchronous SDK stack across contexts. Timestamp frames still use local
-// depth, and a nested pairing call starts at its own stack depth.
-int _sdkCallDepth = 0;
-
 // Identity-keyed state also works with external Context implementations.
 class _Guard {
-  int depth = 0;
   _Capture? capture;
-
-  void enter() {
-    ++depth;
-    ++_sdkCallDepth;
-  }
-
-  void leave() {
-    --depth;
-    --_sdkCallDepth;
-  }
 
   // The assignments the SDK's getAssignment (or getVariableAssignment)
   // returned, with their clock readings, while a read that exposes one has a
@@ -2784,7 +2774,3 @@ class _Guard {
 final Expando<_Guard> _guards = Expando<_Guard>();
 
 _Guard _guardOf(final Context context) => _guards[context] ??= _Guard();
-
-void _enter(final Context context) => _guardOf(context).enter();
-
-void _leave(final Context context) => _guardOf(context).leave();

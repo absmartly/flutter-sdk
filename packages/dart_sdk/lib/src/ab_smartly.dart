@@ -11,6 +11,7 @@ import 'context_config.dart';
 import 'context_data_provider.dart';
 import 'context_publisher.dart';
 import 'java/time/clock.dart';
+import 'internal/sdk_call_depth.dart';
 import 'client.dart';
 import 'json/context_data.dart';
 
@@ -25,7 +26,7 @@ class ABSmartly {
   }
 
   Context createContext(ContextConfig config) {
-    return Context.create(
+    return inSdkCall(() => Context.create(
         Clock.systemUTC(),
         config,
         contextDataProvider_!.getContextData(),
@@ -35,11 +36,11 @@ class ABSmartly {
         AudienceMatcher(audienceDeserializer_!),
         contextEventLogger_,
         application: client_?.getApplication(),
-        environment: client_?.getEnvironment());
+        environment: client_?.getEnvironment()));
   }
 
   Context createContextWith(ContextConfig config, ContextData data) {
-    return Context.create(
+    return inSdkCall(() => Context.create(
         Clock.systemUTC(),
         config,
         Completer<ContextData>()..complete(data),
@@ -49,11 +50,11 @@ class ABSmartly {
         AudienceMatcher(audienceDeserializer_!),
         contextEventLogger_,
         application: client_?.getApplication(),
-        environment: client_?.getEnvironment());
+        environment: client_?.getEnvironment()));
   }
 
   Future<ContextData> getContextData() {
-    return contextDataProvider_!.getContextData().future;
+    return inSdkCall(() => contextDataProvider_!.getContextData().future);
   }
 
   Client? client_;
