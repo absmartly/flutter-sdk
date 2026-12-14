@@ -2408,17 +2408,29 @@ void main() {
     expect(treatment.value, {'sb.arm': 1});
   });
 
-  // A getAssignment override that peeks the same experiment after super, at
-  // a later reading in the same period: the exposure keeps the reading of
-  // the read that exposes it, for a variable read and a treatment read.
-  for (final read in ['getVariableValue', 'getTreatment']) {
-    test('aPeekAfterSuperKeepsTheExposingReadsInstant ($read)', () async {
+  // A getAssignment (or getVariableAssignment) override that peeks the same
+  // experiment after super, at a later reading in the same period: the
+  // exposure keeps the reading of the read that exposes it, for a variable
+  // read and a treatment read.
+  for (final readOverrideAndPeek in [
+    ['getVariableValue', 'getAssignment', 'peekTreatment'],
+    ['getTreatment', 'getAssignment', 'peekTreatment'],
+    ['getVariableValue', 'getAssignment', 'peekVariableValue'],
+    ['getVariableValue', 'getVariableAssignment', 'peekTreatment'],
+    ['getVariableValue', 'getVariableAssignment', 'peekVariableValue'],
+  ]) {
+    final String read = readOverrideAndPeek[0];
+    final String override = readOverrideAndPeek[1];
+    final String peek = readOverrideAndPeek[2];
+    test(
+        'aPeekAfterSuperKeepsTheExposingReadsInstant ($read, $override, $peek)',
+        () async {
       late _HookingContext hooked;
       await h.create(dataOf([sb(2, hour)]),
           subclass: (clock, config, data, provider, publisher, logger) =>
               hooked = _HookingContext(
                   clock, config, data, provider, publisher, logger,
-                  peekAfterSuper: true));
+                  peekAfterSuper: override));
       var peeked = false;
       hooked.afterSuper = (ctx) {
         if (peeked) {
@@ -2426,7 +2438,11 @@ void main() {
         }
         peeked = true;
         h.clock.now = anchor + 10;
-        ctx.peekTreatment('exp_sb');
+        if (peek == 'peekTreatment') {
+          ctx.peekTreatment('exp_sb');
+        } else {
+          ctx.peekVariableValue('sb.arm', -1);
+        }
       };
       h.clock.now = anchor + 5;
       if (read == 'getVariableValue') {
@@ -2604,7 +2620,7 @@ class _HookingContext extends Context {
       {this.hookIn,
       this.thenPeek,
       this.thenCall,
-      this.peekAfterSuper = false})
+      this.peekAfterSuper})
       : super(
             clock,
             config,
@@ -2624,9 +2640,9 @@ class _HookingContext extends Context {
   // After its first read, getTreatment calls this SDK method instead.
   final String? thenCall;
   bool calling = false;
-  // getAssignment calls [afterSuper] after super, before returning, and
-  // getTreatment reads once.
-  final bool peekAfterSuper;
+  // The method ('getAssignment' or 'getVariableAssignment') that calls
+  // [afterSuper] after super, before returning; getTreatment then reads once.
+  final String? peekAfterSuper;
   void Function(Context context)? afterSuper;
   void Function()? afterCall;
   void Function(Context context)? onLookup;
@@ -2637,7 +2653,7 @@ class _HookingContext extends Context {
 
   @override
   int getTreatment(String experimentName) {
-    if (_reading || peekAfterSuper) {
+    if (_reading || peekAfterSuper != null) {
       return super.getTreatment(experimentName);
     }
     _reading = true;
@@ -2793,12 +2809,21 @@ class _HookingContext extends Context {
       onLookup?.call(this);
     }
     final Assignment assignment = super.getAssignment(experimentName);
-    if (peekAfterSuper) {
+    if (peekAfterSuper == 'getAssignment') {
       afterSuper?.call(this);
     }
     return hookIn == 'Assignment.variant'
         ? _ComputingAssignment(assignment, () => onLookup?.call(this))
         : assignment;
+  }
+
+  @override
+  Assignment? getVariableAssignment(String key) {
+    final Assignment? assignment = super.getVariableAssignment(key);
+    if (peekAfterSuper == 'getVariableAssignment') {
+      afterSuper?.call(this);
+    }
+    return assignment;
   }
 
   @override
