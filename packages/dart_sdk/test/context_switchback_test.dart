@@ -2418,6 +2418,14 @@ void main() {
     ['getVariableValue', 'getAssignment', 'peekVariableValue'],
     ['getVariableValue', 'getVariableAssignment', 'peekTreatment'],
     ['getVariableValue', 'getVariableAssignment', 'peekVariableValue'],
+    // The override then reads another experiment directly too.
+    ['getTreatment', 'getAssignment', 'peekTreatment then getAssignment'],
+    ['getVariableValue', 'getAssignment', 'peekTreatment then getAssignment'],
+    [
+      'getVariableValue',
+      'getVariableAssignment',
+      'peekTreatment then getAssignment'
+    ],
   ]) {
     final String read = readOverrideAndPeek[0];
     final String override = readOverrideAndPeek[1];
@@ -2426,7 +2434,7 @@ void main() {
         'aPeekAfterSuperKeepsTheExposingReadsInstant ($read, $override, $peek)',
         () async {
       late _HookingContext hooked;
-      await h.create(dataOf([sb(2, hour)]),
+      await h.create(dataOf([sb(2, hour), switchback(2, 'exp_other', 2, hour)]),
           subclass: (clock, config, data, provider, publisher, logger) =>
               hooked = _HookingContext(
                   clock, config, data, provider, publisher, logger,
@@ -2438,10 +2446,13 @@ void main() {
         }
         peeked = true;
         h.clock.now = anchor + 10;
-        if (peek == 'peekTreatment') {
-          ctx.peekTreatment('exp_sb');
-        } else {
+        if (peek == 'peekVariableValue') {
           ctx.peekVariableValue('sb.arm', -1);
+        } else {
+          ctx.peekTreatment('exp_sb');
+        }
+        if (peek.endsWith('then getAssignment')) {
+          ctx.getAssignment('exp_other');
         }
       };
       h.clock.now = anchor + 5;

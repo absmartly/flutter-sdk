@@ -377,11 +377,21 @@ class Context {
     final int variant;
     try {
       checkReady(true);
-      guard.clear(guard.depth);
-      final Assignment assignment = getAssignment(experimentName);
+      final Assignment assignment;
+      final int resolvedAt;
+      final int outerDepth = guard.frameDepth;
+      final int outerStart = guard.frameStart;
+      guard.frameDepth = guard.depth;
+      guard.frameStart = guard._length;
+      try {
+        assignment = getAssignment(experimentName);
+        resolvedAt = guard.take(assignment);
+      } finally {
+        guard.close(outerDepth, outerStart);
+      }
 
       if (!assignment.exposed) {
-        _triggerExposures(assignment, guard.readingOf(assignment, guard.depth));
+        _triggerExposures(assignment, resolvedAt);
       }
       variant = assignment.variant;
       // Read here too, at the depth of this call, in case an Assignment a
@@ -543,15 +553,27 @@ class Context {
       if (_isHoldoutKey(key)) {
         return _resolveVariableValue(key, defaultValue, false);
       }
-      _guard.clear(_guard.depth);
-      final Assignment? assignment = getVariableAssignment(key);
+      final _Guard guard = _guard;
+      final Assignment? assignment;
+      int resolvedAt = 0;
+      final int outerDepth = guard.frameDepth;
+      final int outerStart = guard.frameStart;
+      guard.frameDepth = guard.depth;
+      guard.frameStart = guard._length;
+      try {
+        assignment = getVariableAssignment(key);
+        if (assignment != null) {
+          resolvedAt = guard.take(assignment);
+        }
+      } finally {
+        guard.close(outerDepth, outerStart);
+      }
       if (assignment != null) {
         // Queue exposure when assignment exists, regardless of whether key is in variables
         // This matches JavaScript SDK behavior - exposure is logged even when user
         // is not in traffic (eligible=false) to record that the variable was accessed
         if (!assignment.exposed) {
-          _queueExposure(
-              assignment, _guard.readingOf(assignment, _guard.depth));
+          _queueExposure(assignment, resolvedAt);
         }
         if (assignment.variables.containsKey(key)) {
           return assignment.variables[key];
@@ -1583,6 +1605,9 @@ class Context {
 
   // Set by _getAssignmentAt for its candidate.
   int? _lookupNow;
+  // The clock reading of the candidate _getAssignmentAt returned last, read
+  // by its caller as it returns.
+  int _lookupAt = 0;
   String? _lookupFor;
   int _lookupDepth = 0;
 
@@ -1858,8 +1883,7 @@ class Context {
           if (assignment.assigned ||
               assignment.overridden ||
               assignment._ruleOverride) {
-            _guard.record(
-                depth, assignment, _guard.readingOf(assignment, depth + 1));
+            _guard.record(depth, assignment, _lookupAt);
             return assignment;
           }
         }
@@ -1882,10 +1906,17 @@ class Context {
     _lookupNow = now;
     _lookupFor = experimentName;
     _lookupDepth = _guard.depth;
+    final _Guard guard = _guard;
+    final int outerFrameDepth = guard.frameDepth;
+    final int outerFrameStart = guard.frameStart;
+    guard.frameDepth = _lookupDepth;
+    guard.frameStart = guard._length;
     try {
-      _guard.clear(_lookupDepth);
-      return getAssignment(experimentName);
+      final Assignment assignment = getAssignment(experimentName);
+      _lookupAt = guard.take(assignment);
+      return assignment;
     } finally {
+      guard.close(outerFrameDepth, outerFrameStart);
       _lookupNow = outerNow;
       _lookupFor = outerFor;
       _lookupDepth = outerDepth;
@@ -1910,12 +1941,11 @@ class Context {
       final String key, final dynamic defaultValue, final bool peek) {
     Map<String, dynamic>? suppressedFallback;
     final int? now = _hasSwitchbacks ? clock_.millis() : null;
-    final int depth = _guard.depth;
     for (ExperimentVariables experimentVariables
         in getVariableExperiments(key) ?? const []) {
       final Assignment assignment =
           _getAssignmentAt(experimentVariables.data.name, now);
-      final int resolvedAt = _guard.readingOf(assignment, depth);
+      final int resolvedAt = _lookupAt;
       if (!assignment._hasVariables) {
         continue;
       }
@@ -2704,34 +2734,57 @@ class _Guard {
   int captureDepth = 0;
   String? capturingName;
   List<MapEntry<int, Map<String, dynamic>>> captured = const [];
-  // What the SDK's getAssignment (or getVariableAssignment) returned last
-  // when called at each depth, and its clock reading. A read nested in that
-  // call (a peek in an override after super, say) runs deeper and may
-  // resolve the same slot again at a later reading, so it never replaces
-  // the reading of the read that exposes the assignment. An assignment the
-  // SDK did not return at that depth keeps its slot's own reading.
+  // The assignments the SDK's getAssignment (or getVariableAssignment)
+  // returned, with their clock readings, while a read that exposes one has a
+  // frame open at the depth they were called at. That read takes the first
+  // reading of the assignment it got: a read nested in the call (a peek in
+  // an override after super, say) runs deeper, and another direct read in
+  // the override only adds an entry, so neither can move its exposedAt even
+  // when it resolves the same slot again later. An assignment the SDK did
+  // not return there keeps its slot's own reading.
+  // Only the innermost frame records (one is opened deeper than any still
+  // open, and closed first), so its entries are those from [frameStart];
+  // the reader saves the enclosing frame and [close] restores it. The lists
+  // are reused, so a read allocates nothing once they have grown.
+  int frameDepth = -1;
+  int frameStart = 0;
+  int _length = 0;
   final List<Assignment?> _resolvedOf = [];
   final List<int> _resolvedAt = [];
 
   void record(final int depth, final Assignment assignment, final int at) {
-    while (_resolvedOf.length <= depth) {
-      _resolvedOf.add(null);
-      _resolvedAt.add(0);
+    if (depth != frameDepth) {
+      return;
     }
-    _resolvedOf[depth] = assignment;
-    _resolvedAt[depth] = at;
+    if (_length < _resolvedOf.length) {
+      _resolvedOf[_length] = assignment;
+      _resolvedAt[_length] = at;
+    } else {
+      _resolvedOf.add(assignment);
+      _resolvedAt.add(at);
+    }
+    ++_length;
   }
 
-  void clear(final int depth) {
-    if (depth < _resolvedOf.length) {
-      _resolvedOf[depth] = null;
+  int take(final Assignment assignment) {
+    for (int i = frameStart; i < _length; ++i) {
+      if (identical(_resolvedOf[i], assignment)) {
+        return _resolvedAt[i];
+      }
     }
+    return assignment._resolvedAt;
   }
 
-  int readingOf(final Assignment assignment, final int depth) =>
-      depth < _resolvedOf.length && identical(_resolvedOf[depth], assignment)
-          ? _resolvedAt[depth]
-          : assignment._resolvedAt;
+  // Drops the frame's assignments, so they can be collected, and restores
+  // the enclosing frame.
+  void close(final int outerDepth, final int outerStart) {
+    for (int i = frameStart; i < _length; ++i) {
+      _resolvedOf[i] = null;
+    }
+    _length = frameStart;
+    frameDepth = outerDepth;
+    frameStart = outerStart;
+  }
 }
 
 final Expando<_Guard> _guards = Expando<_Guard>();
