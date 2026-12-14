@@ -535,10 +535,16 @@ class _SwitchbackFields {
     ]);
   }
 
-  // A whole number of milliseconds. Infinity (an overflowing JSON number) is
-  // rejected first: on the web it is also an int.
+  // A whole number of milliseconds that a Java long holds. Infinity (an
+  // overflowing JSON number) is rejected first: on the web it is also an int.
+  // A double outside the signed 64-bit range is rejected too, as toInt()
+  // would saturate it to a valid value on the VM (on the web every number is
+  // a double, and none in range is above 2^63 - 1).
   static int? _parseMillis(final dynamic value) {
     if (value is! num || !value.isFinite) {
+      return null;
+    }
+    if (value is double && (value >= _twoTo63 || value < -_twoTo63)) {
       return null;
     }
     if (value is int) {
@@ -546,6 +552,8 @@ class _SwitchbackFields {
     }
     return value == value.truncateToDouble() ? value.toInt() : null;
   }
+
+  static const double _twoTo63 = 9223372036854775808.0;
 
   bool get isEmpty =>
       randomizationType == null &&

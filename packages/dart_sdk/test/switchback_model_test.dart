@@ -129,6 +129,37 @@ void main() {
     }
   });
 
+  // A wire number outside the signed 64-bit range is no Java long: it reads
+  // as absent rather than saturating to the largest one on the VM, which
+  // stays a valid period.
+  test('outOfRangeSwitchbackMillisReadAsAbsent', () {
+    Experiment decode(String period) {
+      final json = '{"experiments":[{"id":1,"name":"exp","unitType":"u",'
+          '"iteration":1,"seedHi":0,"seedLo":0,"split":[0.5,0.5],'
+          '"trafficSeedHi":0,"trafficSeedLo":0,"trafficSplit":[0,1],'
+          '"fullOnVariant":0,"variants":[],"randomizationType":"switchback",'
+          '"switchbackClusters":{"u":"c"},"switchbackStartAt":0,'
+          '"switchbackPeriodMs":$period,'
+          '"switchbackCarryoverDurationMs":$period}]}';
+      final bytes = utf8.encode(json);
+      return DefaultContextDataDeserializer()
+          .deserialize(bytes, 0, bytes.length)!
+          .experiments
+          .single;
+    }
+
+    for (final period in ['9223372036854775808', '1e40', '-1e40']) {
+      final e = decode(period);
+      expect(e.switchbackPeriodMs, isNull, reason: period);
+      expect(e.switchbackCarryoverDurationMs, isNull, reason: period);
+    }
+    if (!identical(0, 0.0)) {
+      // The web has no such int.
+      expect(decode('9223372036854775807').switchbackPeriodMs,
+          (1 << 62) - 1 + (1 << 62));
+    }
+  });
+
   test('equalsAndHashCodeCoverEverySwitchbackField', () {
     expect(switchbackExperiment(), switchbackExperiment());
     expect(switchbackExperiment().hashCode, switchbackExperiment().hashCode);
@@ -141,7 +172,6 @@ void main() {
             'store_id': 'store/key',
             'device_id': 'geo/country'
           },
-      // Same entries, other order: the order is semantic.
       (e) => e.switchbackClusters = {
             'device_id': 'geo/city',
             'store_id': 'store/key'
