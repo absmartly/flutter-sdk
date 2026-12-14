@@ -26,6 +26,8 @@ class _ExternalAssignment implements Assignment {
   bool overridden = false;
   @override
   String name = 'exp_sb';
+  @override
+  String? unitType = 'user_id';
 
   @override
   dynamic noSuchMethod(Invocation invocation) =>
@@ -68,6 +70,34 @@ void main() {
 
     await h.refreshTo(context, [asUnit(sb(2, hour))]);
 
+    expect(context.assignmentCache_['exp_sb'], same(assignment));
+  });
+
+  test('an exposed external override remains readable after refresh', () async {
+    final h = Harness();
+    final context = await h.create(dataOf([asUnit(sb(2, hour))]));
+    final assignment = _ExternalAssignment()
+      ..name = 'missing'
+      ..overridden = true;
+    context.setOverride('missing', 7);
+    context.assignmentCache_['missing'] = assignment;
+    await h.refreshTo(context, [asUnit(sb(2, hour))]);
+
+    expect(context.getTreatment('missing'), 7);
+    expect(context.assignmentCache_['missing'], same(assignment));
+    expect(context.getPendingCount(), 0);
+  });
+
+  test('adding an unrelated unit preserves external cached assignments',
+      () async {
+    final h = Harness();
+    final context = await h.create(dataOf([asUnit(sb(2, hour))]));
+    final assignment = _ExternalAssignment()..overridden = true;
+    context.assignmentCache_['exp_sb'] = assignment;
+
+    context.setUnit('extra', 'user-42');
+
+    expect(context.getUnit('extra'), 'user-42');
     expect(context.assignmentCache_['exp_sb'], same(assignment));
   });
 

@@ -1690,7 +1690,7 @@ class Context {
     }
 
     // cache miss or out-dated
-    final Assignment assignment = Assignment();
+    final Assignment assignment = _SdkAssignment();
     assignment.name = experimentName;
     assignment.eligible = true;
     assignment._resolvedAt = now ?? 0;
@@ -2654,19 +2654,42 @@ class Assignment {
   bool _hasVariables = false;
   bool exposed = false;
   int _attrsSeq = 0;
-  _SwitchbackGrid? _grid;
-  bool get _switchback => _grid != null;
-  // The serving resolution read for this slot (cluster key and serving
-  // unit); read once per slot.
-  SwitchbackServing? _switchbackServing;
-  // Set for a switchback resolution the Collector records nothing for: no
-  // linked unit, or an ineligible cluster (no value, disagreement, filtered
-  // value, unservable or pre-start).
-  bool _switchbackSilent = false;
-  int? _customAssignment;
-  // The clock reading of the latest resolution that returned this switchback
-  // slot; its exposure is stamped with it.
-  int _resolvedAt = 0;
+}
+
+// The public assignment cache may contain implementations that do not have
+// SDK-private fields. Only assignments created by the resolver carry this
+// metadata.
+class _SdkAssignment extends Assignment {
+  _SwitchbackGrid? grid;
+  SwitchbackServing? serving;
+  bool silent = false;
+  int? customAssignment;
+  int resolvedAt = 0;
+}
+
+extension _SwitchbackAssignmentFields on Assignment {
+  _SdkAssignment? get _sdkAssignment {
+    final Assignment assignment = this;
+    return assignment is _SdkAssignment ? assignment : null;
+  }
+
+  bool get _switchback => _sdkAssignment?.grid != null;
+  _SwitchbackGrid? get _grid => _sdkAssignment?.grid;
+  set _grid(_SwitchbackGrid? value) => (this as _SdkAssignment).grid = value;
+
+  SwitchbackServing? get _switchbackServing => _sdkAssignment?.serving;
+  set _switchbackServing(SwitchbackServing? value) =>
+      (this as _SdkAssignment).serving = value;
+
+  bool get _switchbackSilent => _sdkAssignment?.silent ?? false;
+  set _switchbackSilent(bool value) => (this as _SdkAssignment).silent = value;
+
+  int? get _customAssignment => _sdkAssignment?.customAssignment;
+  set _customAssignment(int? value) =>
+      (this as _SdkAssignment).customAssignment = value;
+
+  int get _resolvedAt => _sdkAssignment?.resolvedAt ?? 0;
+  set _resolvedAt(int value) => _sdkAssignment?.resolvedAt = value;
 }
 
 /// How a cached switchback slot resolved; see [switchbackResolutionForTest].
