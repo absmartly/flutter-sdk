@@ -1580,6 +1580,7 @@ class Context {
     final int depth = sdkCallDepth;
     ++sdkCallDepth;
     try {
+      final ExperimentVariables? installed = index_[experimentName];
       final ExperimentVariables? experiment = getExperiment(experimentName);
       Assignment? rejected;
       if (experiment == null || !experiment._switchback) {
@@ -1593,8 +1594,9 @@ class Context {
           rejected = cached;
         }
       }
-      final Assignment assignment =
-          _getAssignment(experimentName, experiment, now, rejected: rejected);
+      final Assignment assignment = _getAssignment(
+          experimentName, experiment, installed, now,
+          rejected: rejected);
       guard.record(depth, assignment, assignment._resolvedAt);
       return assignment;
     } finally {
@@ -1614,8 +1616,11 @@ class Context {
   // [experiment] is getAssignment's lookup, so a read consults getExperiment
   // once. [now] is the clock reading a switchback resolves at; read here when
   // null.
-  Assignment _getAssignment(final String experimentName,
-      final ExperimentVariables? experiment, int? now,
+  Assignment _getAssignment(
+      final String experimentName,
+      final ExperimentVariables? experiment,
+      final ExperimentVariables? installed,
+      int? now,
       {Assignment? rejected}) {
     ContextCounters.slowAssignmentLookups++;
     final int? custom = cassignments_[experimentName];
@@ -1635,11 +1640,12 @@ class Context {
         cacheKey = _switchbackCacheKey(experimentName, periodIndex);
       }
     }
-    if (_isSwitchbackEpochStale(experimentName, experiment)) {
+    final bool canUseCache = identical(index_[experimentName], installed);
+    if (canUseCache && _isSwitchbackEpochStale(experimentName, experiment)) {
       _dropSwitchbackEpoch(experimentName);
     }
 
-    final Assignment? cached = assignmentCache_[cacheKey];
+    final Assignment? cached = canUseCache ? assignmentCache_[cacheKey] : null;
     if (cached != null && !identical(cached, rejected)) {
       if (_isAssignmentCurrent(cached, custom, override, experiment)) {
         cached._resolvedAt = now ?? 0;
@@ -1790,9 +1796,13 @@ class Context {
     }
 
     assignment._attrsSeq = _attrsSeq;
-    assignmentCache_[cacheKey] = assignment;
-    if (experiment != null && experiment._switchback) {
-      _retainSwitchbackPeriod(experimentName, experiment, periodIndex);
+    // A hook may have installed new data and already resolved this slot.
+    // Return this read's result without replacing the installed grid's slot.
+    if (canUseCache && identical(index_[experimentName], installed)) {
+      assignmentCache_[cacheKey] = assignment;
+      if (experiment != null && experiment._switchback) {
+        _retainSwitchbackPeriod(experimentName, experiment, periodIndex);
+      }
     }
 
     return assignment;
@@ -2437,13 +2447,13 @@ extension ContextExtensions on Context {
             if (field.value == '') return '';
             return jsonDecode(field.value);
           } catch (e) {
-            _logError(e);
+            logError(e);
             return null;
           }
         case 'boolean':
           return field.value == 'true';
         default:
-          _logError(Exception(
+          logError(Exception(
               "Unknown custom field type '${field.type}' for experiment '$experimentName' and key '$key' - you may need to upgrade to the latest SDK version"));
           return null;
       }

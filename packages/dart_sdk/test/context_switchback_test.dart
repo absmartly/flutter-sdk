@@ -1006,6 +1006,34 @@ void main() {
     expect(context.peekTreatment('exp_sb'), draw('Lisboa', 0, 2));
   });
 
+  test('a superseded read cannot replace the installed grid slot', () async {
+    final gridA = sb(2, hour)..switchbackClusters = {unitType: 'city'};
+    final gridB = sb(2, hour)
+      ..iteration = 2
+      ..switchbackClusters = {unitType: 'region'};
+    late _HookingContext context;
+    await h.create(dataOf([gridA]),
+        attributes: {'city': clusterKey, 'region': 'Faro'},
+        subclass: (clock, config, data, provider, publisher, logger) =>
+            context = _HookingContext(
+                clock, config, data, provider, publisher, logger,
+                hookIn: 'getUnitHash', peekAfterSuper: 'getAssignment'));
+    final oldArm = draw(clusterKey, 0, 2);
+    final newArm = draw('Faro', 0, 2);
+    expect(newArm, isNot(oldArm));
+    int? nestedArm;
+    context.onLookup = (_) {
+      context.onLookup = null;
+      context.setData(dataOf([gridB]));
+      nestedArm = context.peekTreatment('exp_sb');
+    };
+    expect(context.peekTreatment('exp_sb'), oldArm);
+    expect(nestedArm, newArm);
+    expect(context.getTreatment('exp_sb'), newArm);
+    expect(await h.publishExposures(context),
+        [exposure(1, 'exp_sb', newArm, anchor)]);
+  });
+
   test('aRefreshDropsTheSlotsOfRetiredSwitchbacks', () async {
     final context = await h.create(dataOf([switchback(1, 'promo_0', 2, hour)]));
     for (int i = 0; i < 20; ++i) {
@@ -2886,7 +2914,8 @@ class _HookingContext extends Context {
 
   @override
   Uint8List getUnitHash(String unitType, Object unitUID) {
-    if (hookIn == 'getAssignment of a cold slot' && calling) {
+    if (hookIn == 'getUnitHash' ||
+        (hookIn == 'getAssignment of a cold slot' && calling)) {
       onLookup?.call(this);
     }
     return super.getUnitHash(unitType, unitUID);
