@@ -378,7 +378,7 @@ class Context {
     try {
       checkReady(true);
       final Assignment assignment;
-      final int resolvedAt;
+      final int? resolvedAt;
       final int outerDepth = guard.frameDepth;
       final int outerStart = guard.frameStart;
       guard.frameDepth = guard.depth;
@@ -391,7 +391,7 @@ class Context {
       }
 
       if (!assignment.exposed) {
-        _triggerExposures(assignment, resolvedAt);
+        _triggerExposures(assignment, resolvedAt ?? assignment._resolvedAt);
       }
       variant = assignment.variant;
       // Read here too, at the depth of this call, in case an Assignment a
@@ -555,7 +555,7 @@ class Context {
       }
       final _Guard guard = _guard;
       final Assignment? assignment;
-      int resolvedAt = 0;
+      int? resolvedAt;
       final int outerDepth = guard.frameDepth;
       final int outerStart = guard.frameStart;
       guard.frameDepth = guard.depth;
@@ -573,7 +573,7 @@ class Context {
         // This matches JavaScript SDK behavior - exposure is logged even when user
         // is not in traffic (eligible=false) to record that the variable was accessed
         if (!assignment.exposed) {
-          _queueExposure(assignment, resolvedAt);
+          _queueExposure(assignment, resolvedAt ?? assignment._resolvedAt);
         }
         if (assignment.variables.containsKey(key)) {
           return assignment.variables[key];
@@ -1123,15 +1123,15 @@ class Context {
     return sources != null ? sources.first.unitType : entry.data.unitType;
   }
 
-  // The value at [path] the Collector reads with an exposure at `now`
+  // The cluster key at [path] the Collector reads with an exposure at `now`
   // (ContextAPI.extractAttributes): for each attribute name, the attribute
   // set at or before now with the greatest setAt (a tie goes to the one set
   // last); then names are trimmed, and when spellings trim to the same name
   // the Collector keeps whichever its HashMap lists last. A path whose
-  // spellings give different values is [SwitchbackServing.conflicting].
+  // spellings give different keys is [SwitchbackServing.conflicting].
   // System attributes are not attributes set on the context, so a path never
   // reads them.
-  dynamic _readClusterPath(final SwitchbackAttributePath path, final int now) {
+  Object? _readClusterPath(final SwitchbackAttributePath path, final int now) {
     final Map<String, Attribute> latest = {};
     for (final Attribute attribute in attributes_) {
       if (attribute.setAt <= now && javaTrim(attribute.name) == path.rootKey) {
@@ -1144,14 +1144,12 @@ class Context {
     if (latest.isEmpty) {
       return null;
     }
-    final Iterable<dynamic> values = latest.values
-        .map((attribute) => path.resolveAttribute(attribute.value));
-    final dynamic value = values.first;
-    final String? key = SwitchbackClusterKeys.normalize(value);
-    return values
-            .skip(1)
-            .every((other) => SwitchbackClusterKeys.normalize(other) == key)
-        ? value
+    final Iterable<String?> keys = latest.values.map((attribute) =>
+        SwitchbackClusterKeys.normalize(
+            path.resolveAttribute(attribute.value)));
+    final String? key = keys.first;
+    return keys.skip(1).every((other) => other == key)
+        ? key
         : SwitchbackServing.conflicting;
   }
 
@@ -1599,15 +1597,13 @@ class Context {
     }
   }
 
-  // This context's entry in [_guards], read through a field on the SDK's own
-  // reads.
+  // Read through a field on the SDK's own reads.
   late final _Guard _guard = _guardOf(this);
 
-  // Set by _getAssignmentAt for its candidate.
   int? _lookupNow;
   // The clock reading of the candidate _getAssignmentAt returned last, read
-  // by its caller as it returns.
-  int _lookupAt = 0;
+  // by its caller as it returns; null for one the SDK did not return.
+  int? _lookupAt;
   String? _lookupFor;
   int _lookupDepth = 0;
 
@@ -1883,7 +1879,10 @@ class Context {
           if (assignment.assigned ||
               assignment.overridden ||
               assignment._ruleOverride) {
-            _guard.record(depth, assignment, _lookupAt);
+            final int? at = _lookupAt;
+            if (at != null) {
+              _guard.record(depth, assignment, at);
+            }
             return assignment;
           }
         }
@@ -1945,12 +1944,12 @@ class Context {
         in getVariableExperiments(key) ?? const []) {
       final Assignment assignment =
           _getAssignmentAt(experimentVariables.data.name, now);
-      final int resolvedAt = _lookupAt;
+      final int? resolvedAt = _lookupAt;
       if (!assignment._hasVariables) {
         continue;
       }
       if (!peek && !assignment.exposed) {
-        _triggerExposures(assignment, resolvedAt);
+        _triggerExposures(assignment, resolvedAt ?? assignment._resolvedAt);
       }
       if (assignment.variables.containsKey(key) &&
           (assignment.assigned ||
@@ -1996,7 +1995,6 @@ class Context {
   void setTimeout() {
     _guard.depth++;
     try {
-      // A negative publish delay disables the automatic publish.
       if (isReady() && publishDelay_ >= 0) {
         timeout_ ??= Timer(Duration(milliseconds: publishDelay_), () {
           // The failure is already reported through the event logger and the
@@ -2523,8 +2521,6 @@ class _SwitchbackGrid {
   final int? periodMs;
   final String? designType;
 
-  // The inputs to the period grid and the cluster key, the cluster map in
-  // its declared order.
   bool sameAs(final _SwitchbackGrid other) =>
       identical(this, other) ||
       (Experiment.switchbackClustersEqual(clusters, other.clusters) &&
@@ -2766,13 +2762,17 @@ class _Guard {
     ++_length;
   }
 
-  int take(final Assignment assignment) {
+  // Null for an assignment the SDK did not return in the frame: the reader
+  // then uses the slot's own reading, and only if it exposes it, so an
+  // Assignment implemented outside the SDK is read through its public
+  // members only.
+  int? take(final Assignment assignment) {
     for (int i = frameStart; i < _length; ++i) {
       if (identical(_resolvedOf[i], assignment)) {
         return _resolvedAt[i];
       }
     }
-    return assignment._resolvedAt;
+    return null;
   }
 
   // Drops the frame's assignments, so they can be collected, and restores
