@@ -1648,7 +1648,17 @@ class Context {
         cacheKey = _switchbackCacheKey(experimentName, periodIndex);
       }
     }
-    final bool canUseCache = identical(index_[experimentName], installed);
+    bool isInstalledEpoch() {
+      final ExperimentVariables? current = index_[experimentName];
+      return identical(current, installed) ||
+          (installed != null &&
+              installed._switchback &&
+              current != null &&
+              current._switchback &&
+              current._switchbackGeneration == installed._switchbackGeneration);
+    }
+
+    final bool canUseCache = isInstalledEpoch();
     if (canUseCache && _isSwitchbackEpochStale(experimentName, experiment)) {
       _dropSwitchbackEpoch(experimentName);
     }
@@ -1804,9 +1814,23 @@ class Context {
     }
 
     assignment._attrsSeq = _attrsSeq;
-    // A hook may have installed new data and already resolved this slot.
-    // Return this read's result without replacing the installed grid's slot.
-    if (canUseCache && identical(index_[experimentName], installed)) {
+    // Equivalent reinstalls keep the epoch, even though their wrappers are
+    // new. If a nested read already filled this slot, preserve its exposure
+    // state when it also satisfies this read, and never overwrite its slot.
+    if (canUseCache && isInstalledEpoch()) {
+      final Assignment? newer = assignmentCache_[cacheKey];
+      if (experiment != null &&
+          experiment._switchback &&
+          newer != null &&
+          !identical(newer, cached)) {
+        if (_isAssignmentCurrent(newer, custom, override, experiment) &&
+            isInstalledEpoch() &&
+            identical(assignmentCache_[cacheKey], newer)) {
+          newer._resolvedAt = now!;
+          return newer;
+        }
+        return assignment;
+      }
       assignmentCache_[cacheKey] = assignment;
       if (experiment != null && experiment._switchback) {
         _retainSwitchbackPeriod(experimentName, experiment, periodIndex);

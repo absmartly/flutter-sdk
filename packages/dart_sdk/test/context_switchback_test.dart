@@ -1034,6 +1034,34 @@ void main() {
         [exposure(1, 'exp_sb', newArm, anchor)]);
   });
 
+  for (final nested in [false, true]) {
+    test(
+        'an unchanged reinstall during a cold read keeps one exposure (nested: $nested)',
+        () async {
+      final data = dataOf([sb(2, hour)]);
+      late _HookingContext context;
+      await h.create(data,
+          subclass: (clock, config, data, provider, publisher, logger) =>
+              context = _HookingContext(
+                  clock, config, data, provider, publisher, logger,
+                  hookIn: 'getUnitHash', peekAfterSuper: 'getAssignment'));
+      var reinstalled = false;
+      context.onLookup = (_) {
+        context.onLookup = null;
+        context.setData(data);
+        reinstalled = true;
+        if (nested) {
+          expect(context.getTreatment('exp_sb'), expected2Arms[0]);
+        }
+      };
+      expect(context.getTreatment('exp_sb'), expected2Arms[0]);
+      expect(reinstalled, isTrue);
+      expect(context.getTreatment('exp_sb'), expected2Arms[0]);
+      expect(await h.publishExposures(context),
+          [exposure(1, 'exp_sb', expected2Arms[0], anchor)]);
+    });
+  }
+
   test('a lookup returning the newly installed grid reuses its exposure',
       () async {
     final replacement = sb(2, hour)..iteration = 2;
