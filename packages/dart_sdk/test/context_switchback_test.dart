@@ -3,6 +3,7 @@
 // lock-deadlock cases have no Dart counterpart: a Context is used from one
 // isolate and resolves synchronously.
 import 'dart:async';
+import 'dart:collection';
 import 'dart:typed_data';
 
 import 'package:absmartly_dart/src/ab_smartly.dart';
@@ -1089,6 +1090,58 @@ void main() {
     expect(context.getVariableValue('sb.arm', -1), expected2Arms[0]);
     expect(await h.publishExposures(context),
         [exposure(1, 'exp_sb', expected2Arms[0], anchor + 10)]);
+  });
+
+  // A unit key on a payload that also has a switchback is a plain read: no
+  // clock reading, as before switchbacks.
+  test('a warm unit variable read beside a switchback reads no clock',
+      () async {
+    final unit = asUnit(switchback(2, 'exp_unit', 2, hour))
+      ..unitType = unitType;
+    unit.variants = [
+      ExperimentVariant(name: 'A', config: '{"unit.key":0}'),
+      ExperimentVariant(name: 'B', config: '{"unit.key":1}')
+    ];
+    final context = await h.create(dataOf([sb(2, hour), unit]));
+    h.clock.now = anchor + 10;
+    final int first = context.getVariableValue('unit.key', -1);
+    final int reads = h.clock.reads;
+    ContextCounters.reset();
+    for (int i = 0; i < 3; ++i) {
+      expect(context.getVariableValue('unit.key', -1), first);
+    }
+    expect(h.clock.reads, reads);
+    expect(ContextCounters.plainUnitHits, 3);
+  });
+
+  // An exact context's clockless variable lookup leaves no earlier reading
+  // behind: a switchback a caller index installs during it is stamped at its
+  // own read.
+  test('a clockless lookup on an exact context does not reuse an old reading',
+      () async {
+    final context = await h.create(dataOf([sb(2, hour)]));
+    h.clock.now = anchor + 2 * hour + 1000;
+    context.getVariableValue('sb.arm', -1);
+    context.setData(dataOf([asUnit(sb(2, hour))]));
+    h.clock.now += 60000;
+    final index = _InstallingIndex(context)
+      ..install = dataOf([sb(2, hour)..iteration = 2]);
+    context.index_ = index;
+    context.getVariableValue('sb.arm', -1);
+    final published = await h.publishExposures(context);
+    expect(published.last.exposedAt, anchor + 2 * hour + 61000);
+  });
+
+  test('every read releases the read instants it held', () async {
+    late Context context;
+    await h.create(dataOf([sb(2, hour)]),
+        subclass: (clock, config, data, provider, publisher, logger) =>
+            context = _TwoReadContext(
+                clock, config, data, provider, publisher, logger, false));
+    h.clock.now = anchor + 10;
+    context.getTreatment('exp_sb');
+    context.getVariableValue('sb.arm', -1);
+    expect(guardEntriesForTest(context), 0);
   });
 
   test('a temporary custom arm in a nested peek does not duplicate exposure',
@@ -3022,6 +3075,37 @@ class _LenientExperiment extends LegacyExperiment {
 }
 
 // Replaces the variables of every assignment it returns.
+// A caller index_ that installs [install] on its next lookup.
+class _InstallingIndex extends MapBase<String, ExperimentVariables> {
+  _InstallingIndex(this.context) : backing = context.index_;
+
+  final Context context;
+  Map<String, ExperimentVariables> backing;
+  ContextData? install;
+
+  @override
+  ExperimentVariables? operator [](Object? key) {
+    final ContextData? data = install;
+    if (data != null) {
+      install = null;
+      context.setData(data);
+      backing = context.index_;
+      context.index_ = this;
+    }
+    return backing[key];
+  }
+
+  @override
+  void operator []=(String key, ExperimentVariables value) =>
+      backing[key] = value;
+  @override
+  void clear() => backing.clear();
+  @override
+  Iterable<String> get keys => backing.keys;
+  @override
+  ExperimentVariables? remove(Object? key) => backing.remove(key);
+}
+
 class _VariableOverridingContext extends Context {
   _VariableOverridingContext(
       Clock clock,

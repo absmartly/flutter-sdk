@@ -8,6 +8,7 @@ export 'src/context.dart'
     hide
         SwitchbackResolution,
         switchbackResolutionForTest,
+        guardEntriesForTest,
         exposedTreatmentWithVariables;
 export 'src/context_config.dart';
 export 'src/context_data_provider.dart';

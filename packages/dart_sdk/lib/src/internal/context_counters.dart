@@ -35,6 +35,8 @@ class ContextCounters {
 
   static int plainUnitHits = 0;
 
+  static int unitLookupChecks = 0;
+
   static void reset() {
     attributesMapBuilds = 0;
     ruleKeyBuilds = 0;
@@ -52,5 +54,6 @@ class ContextCounters {
     ruleEvaluations = 0;
     modelFieldProbes = 0;
     plainUnitHits = 0;
+    unitLookupChecks = 0;
   }
 }

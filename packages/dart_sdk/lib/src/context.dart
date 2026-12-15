@@ -1575,8 +1575,8 @@ class Context {
     return true;
   }
 
-  // A warm, current unit slot of a factory-created Context over its own
-  // index, or null. Only SDK-owned state is read and no SDK method a subclass
+  // A warm, current unit slot of an exact Context over its own index, or
+  // null. Only SDK-owned state is read and no SDK method a subclass
   // or the app can override is involved, so nothing can run in between: such
   // a read needs neither a timestamp frame nor a clock handoff, which only a
   // switchback resolution uses. The reads getAssignment would make are the
@@ -1616,12 +1616,10 @@ class Context {
   }
 
   // getVariableAssignment's answer when every candidate it would read is a
-  // [_plainUnitHit]. With a switchback installed, a variable lookup reads the
-  // clock first, so it always takes the full path.
+  // [_plainUnitHit]. A switchback candidate is never one, so a key served
+  // only by unit experiments reads no clock, as before switchbacks.
   Assignment? _plainVariableHit(final String key) {
-    if (_hasSwitchbacks ||
-        !_exact ||
-        !identical(indexVariables_, _sdkIndexVariables)) {
+    if (!_exact || !identical(indexVariables_, _sdkIndexVariables)) {
       return null;
     }
     final List<ExperimentVariables>? candidates = indexVariables_[key];
@@ -1686,6 +1684,7 @@ class Context {
       if (!reinstalled &&
           !_hasSwitchbacks &&
           (experiment == null || !experiment._switchback)) {
+        ContextCounters.unitLookupChecks++;
         final Assignment? cached = unitSnapshot;
         Assignment? rejected;
         if (cached != null && !cached._switchback) {
@@ -1699,13 +1698,13 @@ class Context {
             rejected: rejected);
       }
       final ExperimentVariables? current = _sdkIndex[experimentName];
-      final ExperimentVariables? beforeLookup =
-          reinstalled ? beforeIndex[experimentName] : current;
       // An override can install and return the new definition, possibly
-      // wrapped. In that case reuse its slot, including any exposure the
-      // override already queued.
+      // wrapped or copied. In that case reuse its slot, including any
+      // exposure the override already queued.
       final ExperimentVariables? installed =
-          _sameDefinition(experiment, current) ? current : beforeLookup;
+          !reinstalled || _sameDefinition(experiment, current)
+              ? current
+              : beforeIndex[experimentName];
       Assignment? rejected;
       if ((experiment == null || !experiment._switchback) &&
           installed?._switchback != true) {
@@ -1732,11 +1731,25 @@ class Context {
     }
   }
 
-  // A getExperiment override may wrap the definition it returns; the
-  // Experiment setData installed identifies it.
+  // Whether a lookup that installed data during it returned the installed
+  // definition. A getExperiment override may wrap it, identified by the
+  // Experiment setData installed, or copy it: an equal unit definition is it
+  // too, as 2.x compared the assignment with the definition, not its
+  // identity.
   static bool _sameDefinition(
-          final ExperimentVariables? a, final ExperimentVariables? b) =>
-      identical(a, b) || (a != null && b != null && identical(a.data, b.data));
+      final ExperimentVariables? a, final ExperimentVariables? b) {
+    if (identical(a, b)) {
+      return true;
+    }
+    if (a == null || b == null) {
+      return false;
+    }
+    return identical(a.data, b.data) ||
+        (!a._switchback &&
+            !b._switchback &&
+            const DeepCollectionEquality()
+                .equals(a.data.toMap(), b.data.toMap()));
+  }
 
   late final _Guard _guard = _guardOf(this);
 
@@ -2840,6 +2853,10 @@ extension _SwitchbackAssignmentFields on Assignment {
   int get _resolvedAt => _sdkAssignment?.resolvedAt ?? 0;
   set _resolvedAt(int value) => _sdkAssignment?.resolvedAt = value;
 }
+
+/// Test seam: the read instants the SDK still holds for [context] (none
+/// once every read has returned). Not exported from the package.
+int guardEntriesForTest(final Context context) => _guardOf(context)._length;
 
 /// How a cached switchback slot resolved; see [switchbackResolutionForTest].
 /// [applies] is whether the switchback has a linked unit, i.e. whether the

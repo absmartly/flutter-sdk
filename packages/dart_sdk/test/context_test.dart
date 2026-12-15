@@ -3543,7 +3543,8 @@ void main() {
       'copying index',
       'data-copying getExperiment override',
       'variables-copying getExperiment override',
-      'getExperiment override wrapping the new install'
+      'getExperiment override wrapping the new install',
+      'data-copying getExperiment override wrapping the new install'
     ]) {
       for (final change in ['none', 'same', 'config', 'iteration']) {
         test(
@@ -3605,6 +3606,38 @@ void main() {
         });
       }
     }
+
+    // A legacy Experiment the app implements has no toMap of its own: the
+    // installed instance still identifies a wrapper over it.
+    test('a reentrant iteration install wrapping a definition without toMap',
+        () async {
+      const name = 'exp_test_ab';
+      final config = ContextConfig.create()
+        ..setUnits(units)
+        ..setPublishDelay(-1);
+      final context = _LookupHookContext(
+          clock,
+          config,
+          dataFutureReady,
+          dataProvider,
+          eventHandler,
+          variableParser,
+          audienceMatcher,
+          eventLogger)
+        ..wrap = true
+        ..returnInstalled = true;
+      await context.waitUntilReady();
+      expect(context.getTreatment(name), 1);
+      final next = withExperiment(name, (e) => e['iteration'] = 999);
+      final replacement = ContextData(experiments: [
+        for (final e in next.experiments)
+          e.name == name ? _UnmappableExperiment(e) : e
+      ]);
+      context.onLookup = (_) => context.setData(replacement);
+      expect(context.getTreatment(name), 1);
+      expect(context.getTreatment(name), 1);
+      expect(context.exposures_.map((e) => e.variant), [1, 1]);
+    });
 
     test('a variable key whose first candidate is warm but unassigned',
         () async {
@@ -3673,6 +3706,53 @@ void main() {
       context.getTreatment('exp_test_switchback');
       expect(index.lookups - before, 1);
       expect(context.exposures_, hasLength(1));
+    });
+
+    test('a subclass spoofing runtimeType still has its overrides honoured',
+        () async {
+      final config = ContextConfig.create()
+        ..setUnits(units)
+        ..setPublishDelay(-1);
+      final context = _SpoofingContext(
+          clock,
+          config,
+          dataFutureReady,
+          dataProvider,
+          eventHandler,
+          variableParser,
+          audienceMatcher,
+          eventLogger);
+      await context.waitUntilReady();
+      expect(context.runtimeType, Context);
+      expect(context.getTreatment('exp_test_ab'), 1);
+      expect(context.getVariableValue('banner.border', -1), 1);
+      context.hide = true;
+      ContextCounters.reset();
+      expect(context.getTreatment('exp_test_ab'), 0);
+      expect(context.peekTreatment('exp_test_ab'), 0);
+      expect(ContextCounters.plainUnitHits, 0);
+    });
+
+    test('the 2.x unit check serves a subclass warm read', () async {
+      final config = ContextConfig.create()
+        ..setUnits(units)
+        ..setPublishDelay(-1);
+      final context = _LookupHookContext(
+          clock,
+          config,
+          dataFutureReady,
+          dataProvider,
+          eventHandler,
+          variableParser,
+          audienceMatcher,
+          eventLogger);
+      await context.waitUntilReady();
+      context.getTreatment('exp_test_ab');
+      ContextCounters.reset();
+      context.getTreatment('exp_test_ab');
+      context.peekTreatment('exp_test_ab');
+      expect(ContextCounters.unitLookupChecks, 2);
+      expect(ContextCounters.slowAssignmentLookups, 0);
     });
 
     test('a factory context still consults a caller-supplied index', () async {
@@ -4888,6 +4968,54 @@ class _LookupHookContext extends Context {
               : experiment.variables)
         : experiment;
   }
+}
+
+// An Experiment whose toMap differs on every call, as a customer class
+// might.
+class _UnmappableExperiment extends Experiment {
+  _UnmappableExperiment(Experiment source)
+      : super(
+            id: source.id,
+            name: source.name,
+            unitType: source.unitType,
+            iteration: source.iteration,
+            seedHi: source.seedHi,
+            seedLo: source.seedLo,
+            split: source.split,
+            trafficSeedHi: source.trafficSeedHi,
+            trafficSeedLo: source.trafficSeedLo,
+            trafficSplit: source.trafficSplit,
+            fullOnVariant: source.fullOnVariant,
+            applications: source.applications,
+            variants: source.variants,
+            audienceStrict: source.audienceStrict,
+            audience: source.audience);
+
+  int _maps = 0;
+
+  @override
+  Map<String, dynamic> toMap() => {...super.toMap(), 'call': _maps++};
+}
+
+class _SpoofingContext extends Context {
+  _SpoofingContext(
+      super.clock,
+      super.config,
+      super.dataFuture,
+      super.dataProvider,
+      super.eventHandler,
+      super.variableParser,
+      super.audienceMatcher,
+      super.eventLogger);
+
+  bool hide = false;
+
+  @override
+  Type get runtimeType => Context;
+
+  @override
+  ExperimentVariables? getExperiment(String experimentName) =>
+      hide ? null : super.getExperiment(experimentName);
 }
 
 class _StringUnitsContext extends Context {
