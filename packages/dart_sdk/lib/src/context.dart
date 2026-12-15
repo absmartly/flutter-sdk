@@ -1591,17 +1591,16 @@ class Context {
       final ExperimentVariables? experiment = getExperiment(experimentName);
       // An override can install and return the new definition. In that case
       // reuse its slot, including any exposure the override already queued.
+      final ExperimentVariables? current = index_[experimentName];
       final ExperimentVariables? installed =
-          identical(experiment, index_[experimentName])
-              ? experiment
-              : beforeLookup;
+          identical(experiment, current) ? experiment : beforeLookup;
       Assignment? rejected;
       if ((experiment == null || !experiment._switchback) &&
           installed?._switchback != true) {
         final Assignment? cached = assignmentCache_[experimentName];
         if (cached != null &&
             !cached._switchback &&
-            identical(installed, index_[experimentName])) {
+            identical(installed, current)) {
           if (_isUnitAssignmentCurrent(cached, custom, override, experiment)) {
             return cached;
           }
