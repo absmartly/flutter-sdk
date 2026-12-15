@@ -3313,12 +3313,46 @@ void main() {
       expect(context.refreshTimer_, isNull);
     });
 
-    test('a getExperiment override cannot change the inputs of its own read',
+    for (final warm in [false, true]) {
+      for (final custom in [false, true]) {
+        test(
+            'getExperiment observes the ${warm ? 'warm' : 'cold'} '
+            '${custom ? 'custom assignment' : 'override'} before its callback',
+            () async {
+          final config = ContextConfig.create()
+            ..setUnits(units)
+            ..setPublishDelay(-1);
+          final context = _LookupHookContext(
+              clock,
+              config,
+              dataFutureReady,
+              dataProvider,
+              eventHandler,
+              variableParser,
+              audienceMatcher,
+              eventLogger);
+          await context.waitUntilReady();
+          final setArm =
+              custom ? context.setCustomAssignment : context.setOverride;
+          const name = 'exp_test_ab';
+          setArm(name, 1);
+          if (warm) expect(context.peekTreatment(name), 1);
+
+          context.onLookup = (_) => setArm(name, 0);
+          expect(context.getTreatment(name), 1);
+          expect(context.getTreatment(name), 0);
+          expect(
+              context.exposures_.map((exposure) => exposure.variant), [1, 0]);
+        });
+      }
+    }
+
+    test('a virtual lookup clearing the cache does not duplicate its exposure',
         () async {
       final config = ContextConfig.create()
         ..setUnits(units)
         ..setPublishDelay(-1);
-      final context = _OverrideChangingContext(
+      final context = _LookupHookContext(
           clock,
           config,
           dataFutureReady,
@@ -3328,13 +3362,58 @@ void main() {
           audienceMatcher,
           eventLogger);
       await context.waitUntilReady();
-      context.setOverride('exp_test_ab', 1);
-      expect(context.peekTreatment('exp_test_ab'), 1);
+      const name = 'exp_test_ab';
+      context.setOverride(name, 1);
+      expect(context.getTreatment(name), 1);
+      context.onLookup = context.assignmentCache_.remove;
+      expect(context.getTreatment(name), 1);
+      expect(context.exposures_.map((exposure) => exposure.variant), [1]);
+    });
 
-      context.changeOverride = true;
-      expect(context.getTreatment('exp_test_ab'), 1);
-      expect(context.getTreatment('exp_test_ab'), 0);
-      expect(context.exposures_.map((exposure) => exposure.variant), [1, 0]);
+    test(
+        'a virtual lookup returning the old unit definition cannot use the '
+        'newly installed slot', () async {
+      final config = ContextConfig.create()
+        ..setUnits(units)
+        ..setPublishDelay(-1);
+      final context = _LookupHookContext(
+          clock,
+          config,
+          dataFutureReady,
+          dataProvider,
+          eventHandler,
+          variableParser,
+          audienceMatcher,
+          eventLogger);
+      await context.waitUntilReady();
+      const name = 'exp_test_ab';
+      const key = 'banner.border';
+      context.setOverride(name, 1);
+      final experiment = data.experiments.firstWhere((e) => e.name == name);
+      final payload = experiment.toMap();
+      payload['iteration'] = experiment.iteration + 1;
+      payload['variants'][1]['config'] = '{"banner.border":8}';
+      final replacement = Experiment.fromMap(payload);
+      context.onLookup = (_) {
+        context.setData(ContextData(experiments: [replacement]));
+        expect(context.getAssignment(name).variables[key], 8);
+      };
+      expect(context.getAssignment(name).variables[key], 1);
+      expect(context.getAssignment(name).variables[key], 8);
+    });
+
+    test('a factory context still consults a caller-supplied index', () async {
+      final context = createReadyContext();
+      await context.waitUntilReady();
+      const name = 'exp_test_ab';
+      context.setOverride(name, 1);
+      expect(context.getTreatment(name), 1);
+
+      final index = _CountingIndex(context.index_);
+      context.index_ = index;
+      expect(context.getTreatment(name), 1);
+      expect(index.lookups, 3);
+      expect(context.exposures_.map((exposure) => exposure.variant), [1]);
     });
 
     test(
@@ -4493,28 +4572,26 @@ class _ThrowingVariableParser implements VariableParser {
   }
 }
 
-class _OverrideChangingContext extends Context {
-  _OverrideChangingContext(
-      Clock clock,
-      ContextConfig config,
-      Completer<ContextData> data,
-      ContextDataProvider provider,
-      ContextEventHandler publisher,
-      VariableParser parser,
-      AudienceMatcher matcher,
-      ContextEventLogger logger)
-      : super(
-            clock, config, data, provider, publisher, parser, matcher, logger);
+class _LookupHookContext extends Context {
+  _LookupHookContext(
+      super.clock,
+      super.config,
+      super.dataFuture,
+      super.dataProvider,
+      super.eventHandler,
+      super.variableParser,
+      super.audienceMatcher,
+      super.eventLogger);
 
-  bool changeOverride = false;
+  void Function(String)? onLookup;
 
   @override
   ExperimentVariables? getExperiment(String experimentName) {
-    if (changeOverride) {
-      changeOverride = false;
-      setOverride(experimentName, 0);
-    }
-    return super.getExperiment(experimentName);
+    final experiment = super.getExperiment(experimentName);
+    final callback = onLookup;
+    onLookup = null;
+    callback?.call(experimentName);
+    return experiment;
   }
 }
 
@@ -4772,6 +4849,28 @@ class _StringUnitsConfig extends ContextConfig {
     seen.add(Map.of(units));
     return super.setUnits(units);
   }
+}
+
+class _CountingIndex extends MapBase<String, ExperimentVariables> {
+  _CountingIndex(this._map);
+
+  final Map<String, ExperimentVariables> _map;
+  int lookups = 0;
+
+  @override
+  ExperimentVariables? operator [](Object? key) {
+    lookups++;
+    return _map[key];
+  }
+
+  @override
+  void operator []=(String key, ExperimentVariables value) => _map[key] = value;
+  @override
+  void clear() => _map.clear();
+  @override
+  Iterable<String> get keys => _map.keys;
+  @override
+  ExperimentVariables? remove(Object? key) => _map.remove(key);
 }
 
 class _CountingMap extends MapBase<String, String> {

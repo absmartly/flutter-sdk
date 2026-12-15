@@ -45,7 +45,8 @@ class Context {
       String? environment}) {
     return Context(clock, config, dataFuture, dataProvider, eventHandler,
         variableParser, audienceMatcher, eventLogger,
-        application: application, environment: environment);
+        application: application, environment: environment)
+      .._factoryCreated = true;
   }
 
   Context(
@@ -1579,25 +1580,31 @@ class Context {
     // The slot it rejects is not checked again. The lookup goes through
     // getExperiment, as 2.x did, so an override that hides an experiment
     // applies to a warm slot too.
-    final _Guard guard = _guard;
     final int depth = sdkCallDepth;
     ++sdkCallDepth;
     try {
       // Read the caller-controlled inputs before getExperiment, as 2.x did:
       // an override of it can change them for later reads, not this one.
+      final Assignment? unitSnapshot = assignmentCache_[experimentName];
       final int? custom = cassignments_[experimentName];
       final int? override = overrides_[experimentName];
-      final ExperimentVariables? beforeLookup = index_[experimentName];
+      // Only the base implementation with its own index can look up an
+      // experiment without calling customer code. A replaced index may be
+      // a custom Map even on a factory-created context.
+      final bool plainLookup = _factoryCreated && identical(index_, _sdkIndex);
+      final ExperimentVariables? beforeLookup =
+          plainLookup ? null : index_[experimentName];
       final ExperimentVariables? experiment = getExperiment(experimentName);
       // An override can install and return the new definition. In that case
       // reuse its slot, including any exposure the override already queued.
-      final ExperimentVariables? current = index_[experimentName];
+      final ExperimentVariables? current =
+          plainLookup ? experiment : index_[experimentName];
       final ExperimentVariables? installed =
           identical(experiment, current) ? experiment : beforeLookup;
       Assignment? rejected;
       if ((experiment == null || !experiment._switchback) &&
           installed?._switchback != true) {
-        final Assignment? cached = assignmentCache_[experimentName];
+        final Assignment? cached = unitSnapshot;
         if (cached != null &&
             !cached._switchback &&
             identical(installed, current)) {
@@ -1611,7 +1618,7 @@ class Context {
           experimentName, experiment, installed, now, custom, override,
           rejected: rejected);
       if (assignment._switchback) {
-        guard.record(depth, assignment, assignment._resolvedAt);
+        _guard.record(depth, assignment, assignment._resolvedAt);
       }
       return assignment;
     } finally {
@@ -2210,7 +2217,7 @@ class Context {
         }
       }
 
-      index_ = index;
+      index_ = _sdkIndex = index;
       indexVariables_ = indexVariables;
       _holdoutKeys = holdoutKeys;
       _hasHoldoutKeys = holdoutKeys.isNotEmpty;
@@ -2264,7 +2271,7 @@ class Context {
   }
 
   void setDataFailed(exception) {
-    index_ = {};
+    index_ = _sdkIndex = {};
     indexVariables_ = {};
     _holdoutKeys = {};
     _hasHoldoutKeys = false;
@@ -2333,6 +2340,8 @@ class Context {
   bool failed_ = false;
   ContextData? data_;
   Map<String, ExperimentVariables> index_ = {};
+  Map<String, ExperimentVariables>? _sdkIndex;
+  bool _factoryCreated = false;
   Map<String, List<ExperimentVariables>> indexVariables_ = {};
   Set<String> _holdoutKeys = {};
   bool _hasHoldoutKeys = false;
