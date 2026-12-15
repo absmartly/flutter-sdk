@@ -3402,6 +3402,53 @@ void main() {
       expect(context.getAssignment(name).variables[key], 8);
     });
 
+    for (final viaIndex in [false, true]) {
+      test(
+          'a reentrant install returning the old definition keeps its exposed '
+          'decision (${viaIndex ? 'caller index' : 'getExperiment override'})',
+          () async {
+        final config = ContextConfig.create()
+          ..setUnits(units)
+          ..setPublishDelay(-1);
+        final context = viaIndex
+            ? Context.create(clock, config, dataFutureReady, dataProvider,
+                eventHandler, variableParser, audienceMatcher, eventLogger)
+            : _LookupHookContext(clock, config, dataFutureReady, dataProvider,
+                eventHandler, variableParser, audienceMatcher, eventLogger);
+        await context.waitUntilReady();
+        const name = 'exp_test_ab';
+        const key = 'banner.border';
+        context.setCustomAssignment(name, 1);
+        expect(context.getTreatment(name), 1);
+
+        final experiment = data.experiments.firstWhere((e) => e.name == name);
+        final payload = experiment.toMap();
+        payload['iteration'] = experiment.iteration + 1;
+        payload['variants'][1]['config'] = '{"banner.border":8}';
+        final replacement =
+            ContextData(experiments: [Experiment.fromMap(payload)]);
+        int? nested;
+        void install(String _) {
+          context.setData(replacement);
+          nested = context.getAssignment(name).variables[key] as int?;
+        }
+
+        _CountingIndex? index;
+        if (viaIndex) {
+          index = _CountingIndex(context.index_)..onLookup = install;
+          context.index_ = index;
+        } else {
+          (context as _LookupHookContext).onLookup = install;
+        }
+        expect(context.getTreatment(name), 1);
+        expect(nested, 8);
+        // One lookup each for the outer and the nested read, as in 2.x.
+        if (index != null) expect(index.lookups, 2);
+        expect(context.exposures_.map((exposure) => exposure.variant), [1]);
+        expect(context.getAssignment(name).variables[key], 8);
+      });
+    }
+
     test('a factory context still consults a caller-supplied index', () async {
       final context = createReadyContext();
       await context.waitUntilReady();
@@ -3412,7 +3459,8 @@ void main() {
       final index = _CountingIndex(context.index_);
       context.index_ = index;
       expect(context.getTreatment(name), 1);
-      expect(index.lookups, 3);
+      // 2.x read index_ once per read, through getExperiment.
+      expect(index.lookups, 1);
       expect(context.exposures_.map((exposure) => exposure.variant), [1]);
     });
 
@@ -4856,11 +4904,17 @@ class _CountingIndex extends MapBase<String, ExperimentVariables> {
 
   final Map<String, ExperimentVariables> _map;
   int lookups = 0;
+  // Runs once, after the first lookup has read its answer.
+  void Function(String)? onLookup;
 
   @override
   ExperimentVariables? operator [](Object? key) {
     lookups++;
-    return _map[key];
+    final ExperimentVariables? answer = _map[key];
+    final callback = onLookup;
+    onLookup = null;
+    callback?.call(key as String);
+    return answer;
   }
 
   @override

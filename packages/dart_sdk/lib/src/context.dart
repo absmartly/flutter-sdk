@@ -474,7 +474,7 @@ class Context {
   // used, so an exposure is not stamped later than the call that exposed it.
   int _switchbackExposedAt(final Assignment assignment, final int resolvedAt) {
     final SwitchbackServing? served = assignment._switchbackServing;
-    final ExperimentVariables? entry = index_[assignment.name];
+    final ExperimentVariables? entry = _sdkIndex[assignment.name];
     if (served == null || served.readAt >= resolvedAt || entry == null) {
       return resolvedAt;
     }
@@ -1588,26 +1588,31 @@ class Context {
       final Assignment? unitSnapshot = assignmentCache_[experimentName];
       final int? custom = cassignments_[experimentName];
       final int? override = overrides_[experimentName];
-      // Only the base implementation with its own index can look up an
-      // experiment without calling customer code. A replaced index may be
-      // a custom Map even on a factory-created context.
+      // Installs are tracked on the SDK's own index, so only getExperiment
+      // reads index_, as in 2.x: a caller-supplied index_ may run customer
+      // code on each read. Only the base lookup over that SDK index cannot
+      // install data while it runs.
       final bool plainLookup = _factoryCreated && identical(index_, _sdkIndex);
       final ExperimentVariables? beforeLookup =
-          plainLookup ? null : index_[experimentName];
+          plainLookup ? null : _sdkIndex[experimentName];
       final ExperimentVariables? experiment = getExperiment(experimentName);
       // An override can install and return the new definition. In that case
       // reuse its slot, including any exposure the override already queued.
       final ExperimentVariables? current =
-          plainLookup ? experiment : index_[experimentName];
+          plainLookup ? experiment : _sdkIndex[experimentName];
       final ExperimentVariables? installed =
           identical(experiment, current) ? experiment : beforeLookup;
       Assignment? rejected;
       if ((experiment == null || !experiment._switchback) &&
           installed?._switchback != true) {
         final Assignment? cached = unitSnapshot;
+        // A lookup that installed new data but returned the definition the
+        // slot was read under still gets that slot, as in 2.x; it is not
+        // written to the new install.
         if (cached != null &&
             !cached._switchback &&
-            identical(installed, current)) {
+            (identical(installed, current) ||
+                identical(experiment, beforeLookup))) {
           if (_isUnitAssignmentCurrent(cached, custom, override, experiment)) {
             return cached;
           }
@@ -1663,7 +1668,7 @@ class Context {
       }
     }
     bool isInstalledEpoch() {
-      final ExperimentVariables? current = index_[experimentName];
+      final ExperimentVariables? current = _sdkIndex[experimentName];
       return identical(current, installed) ||
           (installed != null &&
               installed._switchback &&
@@ -1682,7 +1687,7 @@ class Context {
     final bool canUseCache = isInstalledEpoch();
     if (canUseCache &&
         !filtered &&
-        _isSwitchbackEpochStale(experimentName, index_[experimentName])) {
+        _isSwitchbackEpochStale(experimentName, _sdkIndex[experimentName])) {
       _dropSwitchbackEpoch(experimentName);
     }
 
@@ -2209,7 +2214,7 @@ class Context {
       // lazily on its next resolution.
       for (final ExperimentVariables installed in index.values) {
         if (installed._switchback) {
-          final ExperimentVariables? previous = index_[installed.data.name];
+          final ExperimentVariables? previous = _sdkIndex[installed.data.name];
           installed._switchbackGeneration =
               _sameSwitchbackIdentity(previous, installed)
                   ? previous!._switchbackGeneration
@@ -2340,7 +2345,8 @@ class Context {
   bool failed_ = false;
   ContextData? data_;
   Map<String, ExperimentVariables> index_ = {};
-  Map<String, ExperimentVariables>? _sdkIndex;
+  // The index setData installed last; index_ may be replaced by the caller.
+  Map<String, ExperimentVariables> _sdkIndex = const {};
   bool _factoryCreated = false;
   Map<String, List<ExperimentVariables>> indexVariables_ = {};
   Set<String> _holdoutKeys = {};
