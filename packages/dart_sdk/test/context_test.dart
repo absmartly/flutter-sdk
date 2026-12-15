@@ -4035,6 +4035,21 @@ void main() {
       expect(ContextCounters.slowAssignmentLookups, 0);
     });
 
+    test('a replaced indexVariables_ is read once per variable read', () async {
+      final context = createReadyContext();
+      await context.waitUntilReady();
+      context.getVariableValue('banner.border', -1);
+      int reads = 0;
+      final counting = _CallbackVariables(Map.of(context.indexVariables_), () {
+        if (++reads == 2) context.setOverride('exp_test_ab', 0);
+      });
+      context.indexVariables_ = counting;
+      for (int i = 0; i < 3; ++i) {
+        context.getVariableValue('banner.border', -1);
+      }
+      expect(reads, 3);
+    });
+
     test('a factory context still consults a caller-supplied index', () async {
       final context = createReadyContext();
       await context.waitUntilReady();
@@ -5611,6 +5626,29 @@ class _CountingIndex extends MapBase<String, ExperimentVariables> {
   Iterable<String> get keys => backing.keys;
   @override
   ExperimentVariables? remove(Object? key) => backing.remove(key);
+}
+
+class _CallbackVariables extends MapBase<String, List<ExperimentVariables>> {
+  _CallbackVariables(this._map, this._onRead);
+
+  final Map<String, List<ExperimentVariables>> _map;
+  final void Function() _onRead;
+
+  @override
+  List<ExperimentVariables>? operator [](Object? key) {
+    _onRead();
+    return _map[key];
+  }
+
+  @override
+  void operator []=(String key, List<ExperimentVariables> value) =>
+      _map[key] = value;
+  @override
+  void clear() => _map.clear();
+  @override
+  Iterable<String> get keys => _map.keys;
+  @override
+  List<ExperimentVariables>? remove(Object? key) => _map.remove(key);
 }
 
 class _CountingMap extends MapBase<String, String> {

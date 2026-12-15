@@ -1445,6 +1445,134 @@ void main() {
     expect(await h.publishExposures(context), hasLength(4));
   });
 
+  // An override that rebuilds an equal switchback for every lookup serves one
+  // switchback: one exposure per period.
+  test('a served switchback rebuilt per lookup exposes once', () async {
+    late _InjectingContext context;
+    await h.create(dataOf([]),
+        subclass: (clock, config, data, provider, publisher, logger) =>
+            context = _InjectingContext(
+                clock, config, data, provider, publisher, logger, null)
+              ..rebuild = true);
+    context.injected = sb(2, hour);
+    for (int i = 1; i <= 5; ++i) {
+      h.clock.now = anchor + 2 * hour + 1000 + 7 * i;
+      context.getTreatment('exp_sb');
+      context.getVariableValue('sb.arm', -1);
+    }
+    expect(await h.publishExposures(context), hasLength(1));
+  });
+
+  // An override that edits the Experiment it keeps serving is served what it
+  // now says, exactly as a fresh copy of the edit would be.
+  for (final fresh in [false, true]) {
+    test(
+        'an edited served switchback follows the edit '
+        '(${fresh ? 'fresh copy' : 'same object'})', () async {
+      late _InjectingContext context;
+      await h.create(dataOf([]),
+          subclass: (clock, config, data, provider, publisher, logger) =>
+              context = _InjectingContext(
+                  clock, config, data, provider, publisher, logger, null)
+                ..rebuild = fresh);
+      final served = sb(2, hour);
+      context.injected = served;
+      h.clock.now = anchor + 2 * hour + 1000;
+      final int before = context.getTreatment('exp_sb');
+      served.switchbackPeriodMs = 2 * hour;
+      h.clock.now += 7;
+      final int after = context.getTreatment('exp_sb');
+      expect(before, draw(clusterKey, 2, 2));
+      expect(after, draw(clusterKey, 1, 2));
+      expect(await h.publishExposures(context), hasLength(2));
+    });
+  }
+
+  // The same served Experiment object used by another context first: each
+  // context keeps its own epochs, whatever the other installed.
+  test('a served switchback shared by two contexts', () async {
+    final served = sb(2, hour);
+    Future<int> run(int? otherInstalls) async {
+      if (otherInstalls != null) {
+        final h1 = Harness();
+        late _InjectingContext other;
+        await h1.create(
+            dataOf([
+              for (int i = 0; i < otherInstalls; ++i)
+                switchback(100 + i, 'exp_a$i', 2, hour)
+            ]),
+            subclass: (clock, config, data, provider, publisher, logger) =>
+                other = _InjectingContext(
+                    clock, config, data, provider, publisher, logger, served));
+        h1.clock.now = anchor + 2 * hour + 1000;
+        other.getTreatment('exp_sb');
+      }
+      final h2 = Harness();
+      late _InjectingContext context;
+      await h2.create(dataOf([switchback(2, 'exp_other', 2, hour)]),
+          subclass: (clock, config, data, provider, publisher, logger) =>
+              context = _InjectingContext(
+                  clock, config, data, provider, publisher, logger, served));
+      h2.clock.now = anchor + 2 * hour + 1000;
+      context.getTreatment('exp_sb');
+      context.setData(
+          dataOf([switchback(2, 'exp_other', 2, hour), sb(2, 2 * hour)]));
+      context.injected = null;
+      for (int i = 0; i < 2; ++i) {
+        h2.clock.now += 7;
+        context.getTreatment('exp_sb');
+      }
+      context.injected = served;
+      for (int i = 0; i < 2; ++i) {
+        h2.clock.now += 7;
+        context.getTreatment('exp_sb');
+      }
+      return (await h2.publishExposures(context)).length;
+    }
+
+    final int alone = await run(null);
+    for (final installs in [0, 1, 2, 3]) {
+      expect(await run(installs), alone, reason: 'other installed $installs');
+    }
+  });
+
+  // A served switchback whose grid differs from the installed one has its
+  // own epoch: going back to the installed definition exposes again.
+  test('a served grid that differs from the installed one has its own epoch',
+      () async {
+    late _InjectingContext context;
+    await h.create(dataOf([sb(2, hour)]),
+        subclass: (clock, config, data, provider, publisher, logger) =>
+            context = _InjectingContext(
+                clock, config, data, provider, publisher, logger, null));
+    h.clock.now = anchor + 2 * hour + 1000;
+    context.getTreatment('exp_sb');
+    context.injected = sb(2, 2 * hour);
+    h.clock.now += 7;
+    context.getTreatment('exp_sb');
+    context.injected = null;
+    h.clock.now += 7;
+    context.getTreatment('exp_sb');
+    expect(await h.publishExposures(context), hasLength(3));
+  });
+
+  // SDK-built definitions are never checked for a missing grid, on the 2.x
+  // unit check nor on the switchback path.
+  test('SDK-built definitions skip the customer switchback check', () async {
+    late _InjectingContext context;
+    await h.create(dataOf([asUnit(sb(2, hour))]),
+        subclass: (clock, config, data, provider, publisher, logger) =>
+            context = _InjectingContext(
+                clock, config, data, provider, publisher, logger, null));
+    context.getTreatment('exp_sb');
+    ContextCounters.reset();
+    context.getTreatment('exp_sb');
+    expect(ContextCounters.customDefinitionChecks, 0);
+    context.wrapInstalled = true;
+    context.getTreatment('exp_sb');
+    expect(ContextCounters.customDefinitionChecks, 1);
+  });
+
   // A hidden switchback whose lookup regrids it exposes its fallback once per
   // grid, as a refresh between the reads does.
   test('a hiding override that regrids exposes the fallback once per grid',
@@ -3557,10 +3685,14 @@ class _InjectingContext extends Context {
 
   Experiment? injected;
   bool wrapInstalled = false;
+  // Serves a fresh copy of [injected] on every lookup.
+  bool rebuild = false;
 
   @override
   ExperimentVariables? getExperiment(String experimentName) {
-    final Experiment? served = injected;
+    final Experiment? held = injected;
+    final Experiment? served =
+        held != null && rebuild ? Experiment.fromMap(held.toMap()) : held;
     if (served != null && served.name == experimentName) {
       return ExperimentVariables()
         ..data = served

@@ -375,6 +375,17 @@ class Context {
   }
 
   int getTreatment(final String experimentName) {
+    // A warm, exposed unit slot of an exact Context: nothing overridable
+    // runs and nothing is queued, so only readiness is checked, as below,
+    // unless exposedTreatmentWithVariables is capturing the read.
+    if (_exact && !closed_ && !closing_ && data_ != null) {
+      final Assignment? hit = _plainUnitSlot(experimentName);
+      if (hit != null && hit.exposed && _guard.capture == null) {
+        ContextCounters.assignmentLookups++;
+        ContextCounters.plainUnitHits++;
+        return hit.variant;
+      }
+    }
     // Reads made while this one runs (from a checkReady, getAssignment or
     // getExperiment override, or an event hook) are nested: only a read made
     // directly by the caller of exposedTreatmentWithVariables supplies its
@@ -528,6 +539,15 @@ class Context {
   }
 
   int peekTreatment(final String experimentName) {
+    // As in getTreatment; a peek queues nothing, exposed or not.
+    if (_exact && !closed_ && !closing_ && data_ != null) {
+      final Assignment? hit = _plainUnitSlot(experimentName);
+      if (hit != null) {
+        ContextCounters.assignmentLookups++;
+        ContextCounters.plainUnitHits++;
+        return hit.variant;
+      }
+    }
     ++sdkCallDepth;
     try {
       checkReady(true);
@@ -1687,10 +1707,7 @@ class Context {
       if (!reinstalled &&
           !_hasSwitchbacks &&
           (experiment == null ||
-              (!experiment._switchback &&
-                  (experiment._built ||
-                      experiment.data.randomizationType !=
-                          _randomizationSwitchback)))) {
+              (!experiment._switchback && !_isCustomSwitchback(experiment)))) {
         ContextCounters.unitLookupChecks++;
         final Assignment? cached = unitSnapshot;
         Assignment? rejected;
@@ -1746,60 +1763,64 @@ class Context {
   // served with the installed definition's grid, or with one built for that
   // Experiment once, so the wrapper serves what the definition serves.
   ExperimentVariables? _withGrid(final ExperimentVariables? experiment) {
-    if (experiment != null && !experiment._built) {
-      ContextCounters.customDefinitionChecks++;
-    }
     if (experiment == null ||
         experiment._grid != null ||
-        experiment.data.randomizationType != _randomizationSwitchback) {
+        !_isCustomSwitchback(experiment)) {
       return experiment;
     }
     final Experiment data = experiment.data;
+    // Read from the served data each time, so an override that rebuilds or
+    // edits its Experiment is served what it now says.
+    final _SwitchbackGrid grid = _SwitchbackGrid(data);
     final ExperimentVariables wrapped = ExperimentVariables()
       ..data = data
-      ..variables = experiment.variables;
+      ..variables = experiment.variables
+      .._ruleKey = _ruleKey(data)
+      .._grid = grid
+      .._switchbackSources = SwitchbackServing.sources(grid.clusters);
+    wrapped._switchbackServable = _switchbackScheduleServable(wrapped);
+    // A definition with the installed switchback's identity is that
+    // switchback, and shares its grid and slots. Any other keeps one
+    // generation per name while its identity holds, so equal definitions,
+    // however often rebuilt, share their slots and a changed one starts
+    // afresh, as a refresh to it would.
     final ExperimentVariables? installed = _sdkIndex[data.name];
-    // One grid and generation per Experiment the override serves, so its
-    // slots and epoch persist across reads like an installed switchback's.
-    ExperimentVariables? template = _wrappedSwitchbacks[data];
-    if (template == null ||
-        (installed != null &&
-            _sameSwitchbackIdentity(installed, template) &&
-            !identical(template._grid, installed._grid))) {
-      final _SwitchbackGrid grid = _SwitchbackGrid(data);
-      template = ExperimentVariables()
-        ..data = data
-        .._ruleKey = _ruleKey(data)
-        .._grid = grid
-        .._switchbackSources = SwitchbackServing.sources(grid.clusters);
-      // The installed switchback with the same identity is this one: its
-      // grid and generation keep the wrapper on that switchback's slots.
-      if (installed != null && _sameSwitchbackIdentity(installed, template)) {
-        template
-          .._grid = installed._grid
-          .._switchbackSources = installed._switchbackSources
-          .._switchbackGeneration = installed._switchbackGeneration;
-      } else {
-        // Its own generation: the slots it keeps are never taken for, or
-        // dropped as, those of an installed switchback.
-        template._switchbackGeneration = ++_switchbackGenerationCounter;
-      }
-      // Seed and split are the served Experiment's own.
-      template._switchbackServable = _switchbackScheduleServable(template);
-      _wrappedSwitchbacks[data] = template;
+    if (installed != null && _sameSwitchbackIdentity(installed, wrapped)) {
+      return wrapped
+        .._grid = installed._grid
+        .._switchbackSources = installed._switchbackSources
+        .._switchbackGeneration = installed._switchbackGeneration;
     }
-    return wrapped
-      .._ruleKey = template._ruleKey
-      .._grid = template._grid
-      .._switchbackSources = template._switchbackSources
-      .._switchbackServable = template._switchbackServable
-      .._switchbackGeneration = template._switchbackGeneration;
+    final ExperimentVariables? previous = _servedSwitchbacks[data.name];
+    if (previous != null && _sameSwitchbackIdentity(previous, wrapped)) {
+      return wrapped
+        .._grid = previous._grid
+        .._switchbackSources = previous._switchbackSources
+        .._switchbackGeneration = previous._switchbackGeneration;
+    }
+    wrapped._switchbackGeneration = ++_switchbackGenerationCounter;
+    _servedSwitchbacks[data.name] = wrapped;
+    return wrapped;
+  }
+
+  // Whether a definition an override built is a switchback, which the SDK
+  // gives a grid. The SDK's own definitions already carry theirs.
+  bool _isCustomSwitchback(final ExperimentVariables experiment) {
+    if (experiment._built) {
+      return false;
+    }
+    ContextCounters.customDefinitionChecks++;
+    return experiment.data.randomizationType == _randomizationSwitchback;
   }
 
   late final _Guard _guard = _guardOf(this);
 
   // Assignments the resolver has created so far.
   int _resolutions = 0;
+
+  // Per name, the definition last served for a switchback only an override
+  // carried to a read, holding the generation its slots belong to.
+  final Map<String, ExperimentVariables> _servedSwitchbacks = {};
 
   int? _lookupNow;
   // The clock reading of the candidate _getAssignmentAt returned last, read
@@ -3133,10 +3154,5 @@ class _Guard {
 final Expando<int> _filteredGenerations = Expando<int>();
 
 final Expando<_Guard> _guards = Expando<_Guard>();
-
-// The definition a switchback Experiment is served under when only a
-// customer's ExperimentVariables carried it to a read.
-final Expando<ExperimentVariables> _wrappedSwitchbacks =
-    Expando<ExperimentVariables>();
 
 _Guard _guardOf(final Context context) => _guards[context] ??= _Guard();
