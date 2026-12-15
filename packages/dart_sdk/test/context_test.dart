@@ -3313,6 +3313,30 @@ void main() {
       expect(context.refreshTimer_, isNull);
     });
 
+    test('a getExperiment override cannot change the inputs of its own read',
+        () async {
+      final config = ContextConfig.create()
+        ..setUnits(units)
+        ..setPublishDelay(-1);
+      final context = _OverrideChangingContext(
+          clock,
+          config,
+          dataFutureReady,
+          dataProvider,
+          eventHandler,
+          variableParser,
+          audienceMatcher,
+          eventLogger);
+      await context.waitUntilReady();
+      context.setOverride('exp_test_ab', 1);
+      expect(context.peekTreatment('exp_test_ab'), 1);
+
+      context.changeOverride = true;
+      expect(context.getTreatment('exp_test_ab'), 1);
+      expect(context.getTreatment('exp_test_ab'), 0);
+      expect(context.exposures_.map((exposure) => exposure.variant), [1, 0]);
+    });
+
     test(
         'anIgnoredExplicitRefreshAfterAnEarlierInstallAndFailedCloseDoesNotRearm',
         () async {
@@ -4466,6 +4490,31 @@ class _ThrowingVariableParser implements VariableParser {
   Map<String, dynamic>? parse(Context context, String experimentName,
       String variantName, String variableValue) {
     throw error;
+  }
+}
+
+class _OverrideChangingContext extends Context {
+  _OverrideChangingContext(
+      Clock clock,
+      ContextConfig config,
+      Completer<ContextData> data,
+      ContextDataProvider provider,
+      ContextEventHandler publisher,
+      VariableParser parser,
+      AudienceMatcher matcher,
+      ContextEventLogger logger)
+      : super(
+            clock, config, data, provider, publisher, parser, matcher, logger);
+
+  bool changeOverride = false;
+
+  @override
+  ExperimentVariables? getExperiment(String experimentName) {
+    if (changeOverride) {
+      changeOverride = false;
+      setOverride(experimentName, 0);
+    }
+    return super.getExperiment(experimentName);
   }
 }
 

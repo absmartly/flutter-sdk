@@ -1583,6 +1583,10 @@ class Context {
     final int depth = sdkCallDepth;
     ++sdkCallDepth;
     try {
+      // Read the caller-controlled inputs before getExperiment, as 2.x did:
+      // an override of it can change them for later reads, not this one.
+      final int? custom = cassignments_[experimentName];
+      final int? override = overrides_[experimentName];
       final ExperimentVariables? beforeLookup = index_[experimentName];
       final ExperimentVariables? experiment = getExperiment(experimentName);
       // An override can install and return the new definition. In that case
@@ -1598,15 +1602,14 @@ class Context {
         if (cached != null &&
             !cached._switchback &&
             identical(installed, index_[experimentName])) {
-          if (_isUnitAssignmentCurrent(cached, cassignments_[experimentName],
-              overrides_[experimentName], experiment)) {
+          if (_isUnitAssignmentCurrent(cached, custom, override, experiment)) {
             return cached;
           }
           rejected = cached;
         }
       }
       final Assignment assignment = _getAssignment(
-          experimentName, experiment, installed, now,
+          experimentName, experiment, installed, now, custom, override,
           rejected: rejected);
       if (assignment._switchback) {
         guard.record(depth, assignment, assignment._resolvedAt);
@@ -1634,10 +1637,10 @@ class Context {
       final ExperimentVariables? experiment,
       final ExperimentVariables? installed,
       int? now,
+      final int? custom,
+      final int? override,
       {Assignment? rejected}) {
     ContextCounters.slowAssignmentLookups++;
-    final int? custom = cassignments_[experimentName];
-    final int? override = overrides_[experimentName];
 
     // A switchback reads the clock once per resolution: the reading selects
     // the period slot and stamps the exposure (see _queueExposure). Each
