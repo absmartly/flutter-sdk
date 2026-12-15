@@ -1556,6 +1556,101 @@ void main() {
     expect(await h.publishExposures(context), hasLength(3));
   });
 
+  // Warm reads through an override serving its own switchback, wrapped or
+  // rebuilt per lookup, rules or not, derive nothing again.
+  for (final mode in ['wrapped', 'rebuilt']) {
+    test('warm reads of a $mode served switchback build no grid or rule key',
+        () async {
+      late _InjectingContext context;
+      final rules =
+          '{"rules":[{"type":"assign","variant":1,"environments":[],"conditions":{"value":true}}]}';
+      await h.create(dataOf([sb(2, hour)..assignmentRules = rules]),
+          subclass: (clock, config, data, provider, publisher, logger) =>
+              context = _InjectingContext(
+                  clock, config, data, provider, publisher, logger, null)
+                ..wrapInstalled = mode == 'wrapped'
+                ..rebuild = mode == 'rebuilt');
+      if (mode == 'rebuilt') {
+        context.injected = sb(2, 2 * hour)..assignmentRules = rules;
+      }
+      h.clock.now = anchor + 2 * hour + 1000;
+      context.getTreatment('exp_sb');
+      ContextCounters.reset();
+      for (int i = 0; i < 20; ++i) {
+        h.clock.now += 7;
+        expect(context.getTreatment('exp_sb'), 1);
+      }
+      expect(ContextCounters.servedGridBuilds, 0);
+      expect(ContextCounters.ruleKeyBuilds, 0);
+      expect(await h.publishExposures(context), hasLength(1));
+    });
+  }
+
+  // An edit to any input of a served switchback's grid, rules or schedule,
+  // on the same object or on a map or list it holds, is served at once.
+  for (final edit in [
+    'rules',
+    'iteration',
+    'split',
+    'clusters in place',
+    'cluster values in place'
+  ]) {
+    test('a served switchback follows an edit of its $edit', () async {
+      late _InjectingContext context;
+      await h.create(dataOf([]),
+          subclass: (clock, config, data, provider, publisher, logger) =>
+              context = _InjectingContext(
+                  clock, config, data, provider, publisher, logger, null));
+      final served = sb(2, hour)
+        ..switchbackClusters = {unitType: clusterPath}
+        ..switchbackClusterValues = [clusterKey];
+      context.injected = served;
+      h.clock.now = anchor + 2 * hour + 1000;
+      final int before = context.getTreatment('exp_sb');
+      expect(before, draw(clusterKey, 2, 2));
+      switch (edit) {
+        case 'rules':
+          served.assignmentRules =
+              '{"rules":[{"type":"assign","variant":${1 - before},"environments":[],"conditions":{"value":true}}]}';
+          break;
+        case 'iteration':
+          served.iteration = 2;
+          break;
+        case 'split':
+          served.split = [1.0];
+          break;
+        case 'clusters in place':
+          served.switchbackClusters![unitType] = 'missing_key';
+          break;
+        case 'cluster values in place':
+          served.switchbackClusterValues!
+            ..clear()
+            ..add('other-store');
+          break;
+      }
+      h.clock.now += 7;
+      ContextCounters.reset();
+      final int after = context.getTreatment('exp_sb');
+      // The edit is seen by the served definition itself, not only by the
+      // slot checks that follow it.
+      expect(ContextCounters.servedGridBuilds, 1);
+      final exposures = await h.publishExposures(context);
+      switch (edit) {
+        case 'rules':
+          expect(after, 1 - before);
+          expect(exposures.last.ruleOverride, isTrue);
+          break;
+        case 'iteration':
+          expect(exposures, hasLength(2));
+          break;
+        default:
+          // No servable schedule, or no eligible cluster: control, silent.
+          expect(after, 0);
+          expect(exposures, hasLength(1));
+      }
+    });
+  }
+
   // SDK-built definitions are never checked for a missing grid, on the 2.x
   // unit check nor on the switchback path.
   test('SDK-built definitions skip the customer switchback check', () async {
