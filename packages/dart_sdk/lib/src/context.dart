@@ -1574,9 +1574,8 @@ class Context {
       _lookupFor = null;
       _lookupNow = null;
     }
-    // A unit experiment's cached slot is checked as it was before
-    // switchbacks, so a payload without switchbacks costs nothing extra per
-    // read. A unit slot never belongs to a switchback epoch.
+    // A unit slot never belongs to a switchback epoch and does not need to
+    // record a resolution timestamp: it is stamped when exposure is queued.
     // The slot it rejects is not checked again. The lookup goes through
     // getExperiment, as 2.x did, so an override that hides an experiment
     // applies to a warm slot too.
@@ -1601,7 +1600,6 @@ class Context {
             identical(installed, index_[experimentName])) {
           if (_isUnitAssignmentCurrent(cached, cassignments_[experimentName],
               overrides_[experimentName], experiment)) {
-            guard.record(depth, cached, cached._resolvedAt);
             return cached;
           }
           rejected = cached;
@@ -1610,7 +1608,9 @@ class Context {
       final Assignment assignment = _getAssignment(
           experimentName, experiment, installed, now,
           rejected: rejected);
-      guard.record(depth, assignment, assignment._resolvedAt);
+      if (assignment._switchback) {
+        guard.record(depth, assignment, assignment._resolvedAt);
+      }
       return assignment;
     } finally {
       --sdkCallDepth;
@@ -1870,8 +1870,7 @@ class Context {
     return assignment;
   }
 
-  // The pre-switchback cache-hit check, for a unit experiment's slot.
-  // Inlined so the cached read costs what it did before switchbacks.
+  // Validate a unit experiment's cached slot without comparing grids.
   @pragma('vm:prefer-inline')
   bool _isUnitAssignmentCurrent(final Assignment assignment, final int? custom,
       final int? override, final ExperimentVariables? experiment) {
@@ -2827,6 +2826,7 @@ class _Guard {
   final List<Assignment?> _resolvedOf = [];
   final List<int> _resolvedAt = [];
 
+  @pragma('vm:prefer-inline')
   void open(final int depth) {
     frameDepth = depth;
     frameStart = _length;
@@ -2850,6 +2850,7 @@ class _Guard {
   // then uses the slot's own reading, and only if it exposes it, so an
   // Assignment implemented outside the SDK is read through its public
   // members only.
+  @pragma('vm:prefer-inline')
   int? take(final Assignment assignment) {
     for (int i = frameStart; i < _length; ++i) {
       if (identical(_resolvedOf[i], assignment)) {
@@ -2861,6 +2862,7 @@ class _Guard {
 
   // Drops the frame's assignments, so they can be collected, and restores
   // the enclosing frame.
+  @pragma('vm:prefer-inline')
   void close(final int outerDepth, final int outerStart) {
     for (int i = frameStart; i < _length; ++i) {
       _resolvedOf[i] = null;
