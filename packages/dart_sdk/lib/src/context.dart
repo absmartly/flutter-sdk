@@ -1702,7 +1702,7 @@ class Context {
       // wrapped or copied. In that case reuse its slot, including any
       // exposure the override already queued.
       final ExperimentVariables? installed =
-          !reinstalled || _sameDefinition(experiment, current)
+          !reinstalled || identical(experiment, current)
               ? current
               : beforeIndex[experimentName];
       Assignment? rejected;
@@ -1729,26 +1729,6 @@ class Context {
     } finally {
       --sdkCallDepth;
     }
-  }
-
-  // Whether a lookup that installed data during it returned the installed
-  // definition. A getExperiment override may wrap it, identified by the
-  // Experiment setData installed, or copy it: an equal unit definition is it
-  // too, as 2.x compared the assignment with the definition, not its
-  // identity.
-  static bool _sameDefinition(
-      final ExperimentVariables? a, final ExperimentVariables? b) {
-    if (identical(a, b)) {
-      return true;
-    }
-    if (a == null || b == null) {
-      return false;
-    }
-    return identical(a.data, b.data) ||
-        (!a._switchback &&
-            !b._switchback &&
-            const DeepCollectionEquality()
-                .equals(a.data.toMap(), b.data.toMap()));
   }
 
   late final _Guard _guard = _guardOf(this);
@@ -1811,7 +1791,13 @@ class Context {
       _dropSwitchbackEpoch(experimentName);
     }
 
-    Assignment? cached = canUseCache ? assignmentCache_[cacheKey] : null;
+    // A lookup may return the switchback definition it read before an
+    // install it made. While that generation's slots are still held, its
+    // slot serves the read, as a unit slot does, without being written.
+    final bool readsReplacedEpoch =
+        !canUseCache && !filtered && installed != null && installed._switchback;
+    Assignment? cached =
+        canUseCache || readsReplacedEpoch ? assignmentCache_[cacheKey] : null;
     // A filtered fallback belongs to the switchback generation it was read
     // under; a replaced or reinstalled grid exposes its fallback afresh.
     if (filtered &&
@@ -1999,9 +1985,33 @@ class Context {
       if (experiment != null && experiment._switchback) {
         _retainSwitchbackPeriod(experimentName, experiment, periodIndex);
       }
+    } else if (!assignment._switchback &&
+        _servesInstalledVariables(assignment, _sdkIndex[experimentName])) {
+      // A unit read whose lookup returned another definition than the one
+      // installed meanwhile. 2.x cached it, so the next read validates it
+      // instead of exposing again; one that would serve stale variables is
+      // left for the next read to resolve.
+      assignmentCache_[experimentName] = assignment;
     }
 
     return assignment;
+  }
+
+  static bool _servesInstalledVariables(
+      final Assignment assignment, final ExperimentVariables? installed) {
+    if (installed == null) {
+      return true;
+    }
+    final int variant = assignment.variant;
+    final Map<String, dynamic>? variables =
+        variant >= 0 && variant < installed.variables.length
+            ? installed.variables[variant]
+            : null;
+    return assignment._hasVariables
+        ? variables != null &&
+            const DeepCollectionEquality()
+                .equals(assignment.variables, variables)
+        : variables == null;
   }
 
   // Validate a unit experiment's cached slot without comparing grids.

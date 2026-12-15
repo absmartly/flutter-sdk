@@ -3074,7 +3074,6 @@ class _LenientExperiment extends LegacyExperiment {
   dynamic noSuchMethod(Invocation invocation) => null;
 }
 
-// Replaces the variables of every assignment it returns.
 // A caller index_ that installs [install] on its next lookup.
 class _InstallingIndex extends MapBase<String, ExperimentVariables> {
   _InstallingIndex(this.context) : backing = context.index_;
@@ -3106,6 +3105,7 @@ class _InstallingIndex extends MapBase<String, ExperimentVariables> {
   ExperimentVariables? remove(Object? key) => backing.remove(key);
 }
 
+// Replaces the variables of every assignment it returns.
 class _VariableOverridingContext extends Context {
   _VariableOverridingContext(
       Clock clock,

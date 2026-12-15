@@ -3639,6 +3639,200 @@ void main() {
       expect(context.exposures_.map((e) => e.variant), [1, 1]);
     });
 
+    // 2.x never called Experiment.toMap on a read.
+    test('a reentrant install never calls a customer Experiment.toMap',
+        () async {
+      const name = 'exp_test_ab';
+      final config = ContextConfig.create()
+        ..setUnits(units)
+        ..setPublishDelay(-1);
+      ContextData throwing(ContextData source, {int? iteration}) =>
+          ContextData(experiments: [
+            for (final e in source.experiments)
+              e.name == name
+                  ? (_ThrowingMapExperiment(e)
+                    ..iteration = iteration ?? e.iteration)
+                  : e
+          ]);
+      for (final change in ['same', 'iteration']) {
+        final context = _LookupHookContext(
+            clock,
+            config,
+            Completer<ContextData>()..complete(throwing(data)),
+            dataProvider,
+            eventHandler,
+            variableParser,
+            audienceMatcher,
+            eventLogger)
+          ..wrap = true;
+        await context.waitUntilReady();
+        expect(context.getTreatment(name), 1);
+        context.onLookup = (_) => context.setData(
+            throwing(data, iteration: change == 'iteration' ? 999 : null));
+        expect(context.getTreatment(name), 1);
+        expect(context.peekTreatment(name), 1);
+        expect(context.getVariableValue('banner.border', -1), 1);
+        expect(context.exposures_.map((e) => e.variant),
+            change == 'iteration' ? [1, 1] : [1]);
+      }
+    });
+
+    // A warm slot a state change rejects, then a lookup installing data that
+    // changes only what 2.x did not compare, returning the definition it read
+    // before: one exposure per state, as in 2.x.
+    for (final viaIndex in [false, true]) {
+      for (final trigger in ['audience', 'override', 'custom assignment']) {
+        for (final variable in [false, true]) {
+          test(
+              'a rejected slot meets a reentrant install (${viaIndex ? 'caller index' : 'getExperiment override'}, '
+              '$trigger, ${variable ? 'variable' : 'treatment'} reads)',
+              () async {
+            const name = 'exp_test_ab';
+            ContextData strict({bool changed = false}) =>
+                withExperiment(name, (e) {
+                  e['audienceStrict'] = true;
+                  e['audience'] =
+                      '{"filter":[{"eq":[{"var":"country"},{"value":"US"}]}]}';
+                  if (changed) {
+                    e['variants'][1]['config'] = '{"banner.border":8}';
+                  }
+                });
+            final config = ContextConfig.create()
+              ..setUnits(units)
+              ..setPublishDelay(-1);
+            final ready = Completer<ContextData>()..complete(strict());
+            final context = viaIndex
+                ? Context.create(clock, config, ready, dataProvider,
+                    eventHandler, variableParser, audienceMatcher, eventLogger)
+                : _LookupHookContext(clock, config, ready, dataProvider,
+                    eventHandler, variableParser, audienceMatcher, eventLogger);
+            await context.waitUntilReady();
+            final index = _CountingIndex(context.index_);
+            if (viaIndex) context.index_ = index;
+            context.setAttribute('country', 'US');
+            dynamic read() => variable
+                ? context.getVariableValue('banner.border', -1)
+                : context.getTreatment(name);
+            read();
+            switch (trigger) {
+              case 'audience':
+                context.setAttribute('country', 'GB');
+                break;
+              case 'override':
+                context.setOverride(name, 2);
+                break;
+              case 'custom assignment':
+                context.setCustomAssignment(name, 0);
+                break;
+            }
+            final replacement = strict(changed: true);
+            void install(String _) {
+              context.setData(replacement);
+              if (viaIndex) {
+                index.backing = context.index_;
+                context.index_ = index;
+              }
+            }
+
+            if (viaIndex) {
+              index.onLookup = install;
+            } else {
+              (context as _LookupHookContext).onLookup = install;
+            }
+            read();
+            read();
+            read();
+            // A strict mismatch leaves no variable to read, so 2.x exposes
+            // nothing more.
+            expect(context.exposures_,
+                hasLength(variable && trigger == 'audience' ? 1 : 2));
+          });
+        }
+      }
+    }
+
+    // The lookup returns a copy of the definition read before an install
+    // that changed one field 2.x compared, after a state change rejected the
+    // warm slot: the override is exposed once, as in 2.x.
+    for (final field in ['id', 'unitType', 'fullOnVariant', 'trafficSplit']) {
+      test('a rejected slot meets an install changing $field', () async {
+        const name = 'exp_test_ab';
+        final config = ContextConfig.create()
+          ..setUnits(units)
+          ..setPublishDelay(-1);
+        final context = _LookupHookContext(
+            clock,
+            config,
+            dataFutureReady,
+            dataProvider,
+            eventHandler,
+            variableParser,
+            audienceMatcher,
+            eventLogger)
+          ..wrap = true
+          ..copyData = true;
+        await context.waitUntilReady();
+        expect(context.getTreatment(name), 1);
+        context.setOverride(name, 0);
+        final replacement = withExperiment(name, (e) {
+          switch (field) {
+            case 'id':
+              e['id'] = 77;
+              break;
+            case 'unitType':
+              e['unitType'] = 'user_id';
+              break;
+            case 'fullOnVariant':
+              e['fullOnVariant'] = 1;
+              break;
+            case 'trafficSplit':
+              e['trafficSplit'] = [0.5, 0.5];
+              break;
+          }
+        });
+        context.onLookup = (_) => context.setData(replacement);
+        for (int i = 0; i < 3; ++i) {
+          expect(context.getTreatment(name), 0);
+        }
+        expect(context.exposures_.map((e) => '${e.variant}${e.overridden}'),
+            ['1false', '0true']);
+      });
+    }
+
+    // A lookup that installs a new grid but returns the definition it read
+    // before is served from that grid's slot; the next read exposes under the
+    // installed grid, once.
+    test('an override returning a switchback read before a regrid', () async {
+      final bytes = await getResourceBytes('switchback_context.json');
+      final switchbackData = deser.deserialize(bytes, 0, bytes.length)!;
+      final config = ContextConfig.create()
+        ..setUnits({'session_id': 'abc', 'store_id': 'porto'})
+        ..setPublishDelay(-1);
+      final context = _LookupHookContext(
+          Clock.fixed(1767225600000 + 2 * 3600000 + 1000),
+          config,
+          Completer<ContextData>()..complete(switchbackData),
+          dataProvider,
+          eventHandler,
+          variableParser,
+          audienceMatcher,
+          eventLogger);
+      await context.waitUntilReady();
+      context.setAttribute('store', {'key': 'porto'});
+      const name = 'exp_test_switchback';
+      context.getTreatment(name);
+      final regrid = ContextData(experiments: [
+        for (final e in switchbackData.experiments)
+          e.name == name
+              ? Experiment.fromMap(e.toMap()..['switchbackPeriodMs'] = 7200000)
+              : e
+      ]);
+      context.onLookup = (_) => context.setData(regrid);
+      context.getTreatment(name);
+      context.getTreatment(name);
+      expect(context.exposures_, hasLength(2));
+    });
+
     test('a variable key whose first candidate is warm but unassigned',
         () async {
       final first = data.experiments.firstWhere((e) => e.name == 'exp_test_ab');
@@ -4995,6 +5189,30 @@ class _UnmappableExperiment extends Experiment {
 
   @override
   Map<String, dynamic> toMap() => {...super.toMap(), 'call': _maps++};
+}
+
+// A 2.1-era Experiment implementation that never needed toMap.
+class _ThrowingMapExperiment extends Experiment {
+  _ThrowingMapExperiment(Experiment source)
+      : super(
+            id: source.id,
+            name: source.name,
+            unitType: source.unitType,
+            iteration: source.iteration,
+            seedHi: source.seedHi,
+            seedLo: source.seedLo,
+            split: source.split,
+            trafficSeedHi: source.trafficSeedHi,
+            trafficSeedLo: source.trafficSeedLo,
+            trafficSplit: source.trafficSplit,
+            fullOnVariant: source.fullOnVariant,
+            applications: source.applications,
+            variants: source.variants,
+            audienceStrict: source.audienceStrict,
+            audience: source.audience);
+
+  @override
+  Map<String, dynamic> toMap() => throw UnimplementedError('toMap');
 }
 
 class _SpoofingContext extends Context {
