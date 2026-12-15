@@ -385,16 +385,18 @@ class Context {
     final int variant;
     try {
       checkReady(true);
-      final Assignment assignment;
-      final int? resolvedAt;
-      final int outerDepth = guard.frameDepth;
-      final int outerStart = guard.frameStart;
-      guard.open(sdkCallDepth);
-      try {
-        assignment = getAssignment(experimentName);
-        resolvedAt = guard.take(assignment);
-      } finally {
-        guard.close(outerDepth, outerStart);
+      Assignment? assignment = _plainUnitHit(experimentName);
+      int? resolvedAt;
+      if (assignment == null) {
+        final int outerDepth = guard.frameDepth;
+        final int outerStart = guard.frameStart;
+        guard.open(sdkCallDepth);
+        try {
+          assignment = getAssignment(experimentName);
+          resolvedAt = guard.take(assignment);
+        } finally {
+          guard.close(outerDepth, outerStart);
+        }
       }
 
       if (!assignment.exposed) {
@@ -527,7 +529,8 @@ class Context {
     try {
       checkReady(true);
 
-      return getAssignment(experimentName).variant;
+      return (_plainUnitHit(experimentName) ?? getAssignment(experimentName))
+          .variant;
     } finally {
       --sdkCallDepth;
     }
@@ -560,19 +563,21 @@ class Context {
       if (_isHoldoutKey(key)) {
         return _resolveVariableValue(key, defaultValue, false);
       }
-      final _Guard guard = _guard;
-      final Assignment? assignment;
+      Assignment? assignment = _plainVariableHit(key);
       int? resolvedAt;
-      final int outerDepth = guard.frameDepth;
-      final int outerStart = guard.frameStart;
-      guard.open(sdkCallDepth);
-      try {
-        assignment = getVariableAssignment(key);
-        if (assignment != null) {
-          resolvedAt = guard.take(assignment);
+      if (assignment == null) {
+        final _Guard guard = _guard;
+        final int outerDepth = guard.frameDepth;
+        final int outerStart = guard.frameStart;
+        guard.open(sdkCallDepth);
+        try {
+          assignment = getVariableAssignment(key);
+          if (assignment != null) {
+            resolvedAt = guard.take(assignment);
+          }
+        } finally {
+          guard.close(outerDepth, outerStart);
         }
-      } finally {
-        guard.close(outerDepth, outerStart);
       }
       if (assignment != null) {
         // Queue exposure when assignment exists, regardless of whether key is in variables
@@ -599,7 +604,8 @@ class Context {
       if (_isHoldoutKey(key)) {
         return _resolveVariableValue(key, defaultValue, true);
       }
-      final Assignment? assignment = getVariableAssignment(key);
+      final Assignment? assignment =
+          _plainVariableHit(key) ?? getVariableAssignment(key);
       if (assignment != null) {
         if (assignment.variables.containsKey(key)) {
           return assignment.variables[key];
@@ -1563,6 +1569,76 @@ class Context {
     return true;
   }
 
+  // A warm, current unit slot of a factory-created Context over its own
+  // index, or null. Only SDK-owned state is read and no SDK method a subclass
+  // or the app can override is involved, so nothing can run in between: such
+  // a read needs neither a timestamp frame nor a clock handoff, which only a
+  // switchback resolution uses. The reads getAssignment would make are the
+  // same ones, and a miss takes the full path.
+  @pragma('vm:prefer-inline')
+  Assignment? _plainUnitHit(final String experimentName) {
+    final Assignment? hit = _plainUnitSlot(experimentName);
+    if (hit != null) {
+      ContextCounters.assignmentLookups++;
+      ContextCounters.plainUnitHits++;
+    }
+    return hit;
+  }
+
+  @pragma('vm:prefer-inline')
+  Assignment? _plainUnitSlot(final String experimentName) {
+    if (!_factoryCreated || !identical(index_, _sdkIndex)) {
+      return null;
+    }
+    final Assignment? cached = assignmentCache_[experimentName];
+    if (cached is! _SdkAssignment || cached.grid != null) {
+      return null;
+    }
+    final ExperimentVariables? experiment = _sdkIndex[experimentName];
+    // Rules and audiences are re-evaluated only on the full path: the
+    // configured AudienceMatcher may run customer code.
+    if (experiment != null &&
+        (experiment._switchback ||
+            _attrsSeq > cached._attrsSeq ||
+            !identical(experiment._ruleKey, cached._ruleKey ?? ""))) {
+      return null;
+    }
+    return _isUnitAssignmentCurrent(cached, cassignments_[experimentName],
+            overrides_[experimentName], experiment)
+        ? cached
+        : null;
+  }
+
+  // getVariableAssignment's answer when every candidate it would read is a
+  // [_plainUnitHit]. With a switchback installed, a variable lookup reads the
+  // clock first, so it always takes the full path.
+  Assignment? _plainVariableHit(final String key) {
+    if (_hasSwitchbacks ||
+        !_factoryCreated ||
+        !identical(indexVariables_, _sdkIndexVariables)) {
+      return null;
+    }
+    final List<ExperimentVariables>? candidates = indexVariables_[key];
+    if (candidates == null) {
+      return null;
+    }
+    for (int i = 0; i < candidates.length; ++i) {
+      final Assignment? assignment = _plainUnitSlot(candidates[i].data.name);
+      if (assignment == null) {
+        return null;
+      }
+      if (assignment.assigned ||
+          assignment.overridden ||
+          assignment._ruleOverride) {
+        ContextCounters.variableCandidateLookups++;
+        ContextCounters.assignmentLookups += i + 1;
+        ContextCounters.plainUnitHits += i + 1;
+        return assignment;
+      }
+    }
+    return null;
+  }
+
   Assignment getAssignment(final String experimentName) {
     ContextCounters.assignmentLookups++;
     // A variable lookup's clock reading, for its candidate only and taken
@@ -1590,16 +1666,12 @@ class Context {
       final int? override = overrides_[experimentName];
       // Installs are tracked on the SDK's own index, so only getExperiment
       // reads index_, as in 2.x: a caller-supplied index_ may run customer
-      // code on each read. Only the base lookup over that SDK index cannot
-      // install data while it runs.
-      final bool plainLookup = _factoryCreated && identical(index_, _sdkIndex);
-      final ExperimentVariables? beforeLookup =
-          plainLookup ? null : _sdkIndex[experimentName];
+      // code on each read.
+      final ExperimentVariables? beforeLookup = _sdkIndex[experimentName];
       final ExperimentVariables? experiment = getExperiment(experimentName);
       // An override can install and return the new definition. In that case
       // reuse its slot, including any exposure the override already queued.
-      final ExperimentVariables? current =
-          plainLookup ? experiment : _sdkIndex[experimentName];
+      final ExperimentVariables? current = _sdkIndex[experimentName];
       final ExperimentVariables? installed =
           identical(experiment, current) ? experiment : beforeLookup;
       Assignment? rejected;
@@ -2223,7 +2295,7 @@ class Context {
       }
 
       index_ = _sdkIndex = index;
-      indexVariables_ = indexVariables;
+      indexVariables_ = _sdkIndexVariables = indexVariables;
       _holdoutKeys = holdoutKeys;
       _hasHoldoutKeys = holdoutKeys.isNotEmpty;
       data_ = data;
@@ -2277,7 +2349,7 @@ class Context {
 
   void setDataFailed(exception) {
     index_ = _sdkIndex = {};
-    indexVariables_ = {};
+    indexVariables_ = _sdkIndexVariables = {};
     _holdoutKeys = {};
     _hasHoldoutKeys = false;
     data_ = ContextData();
@@ -2349,6 +2421,7 @@ class Context {
   Map<String, ExperimentVariables> _sdkIndex = const {};
   bool _factoryCreated = false;
   Map<String, List<ExperimentVariables>> indexVariables_ = {};
+  Map<String, List<ExperimentVariables>> _sdkIndexVariables = const {};
   Set<String> _holdoutKeys = {};
   bool _hasHoldoutKeys = false;
 

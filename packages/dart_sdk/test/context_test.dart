@@ -3,6 +3,7 @@ import 'dart:collection';
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:absmartly_dart/src/internal/context_counters.dart';
 import 'package:absmartly_dart/src/internal/hashing/hashing.dart';
 import 'package:absmartly_dart/src/internal/variant_assigner.dart';
 import 'package:absmartly_dart/src/internal/unit_values.dart';
@@ -3448,6 +3449,80 @@ void main() {
         expect(context.getAssignment(name).variables[key], 8);
       });
     }
+
+    test('warm unit reads of a factory context take the plain fast path',
+        () async {
+      final context = createReadyContext();
+      await context.waitUntilReady();
+      const name = 'exp_test_ab';
+      const key = 'banner.size';
+      context.getTreatment(name);
+      context.getVariableValue(key, null);
+
+      void expectPlainReads(int expected) {
+        ContextCounters.reset();
+        context.getTreatment(name);
+        context.peekTreatment(name);
+        context.getVariableValue(key, null);
+        context.peekVariableValue(key, null);
+        expect(ContextCounters.plainUnitHits, expected);
+        expect(ContextCounters.slowAssignmentLookups, 0);
+      }
+
+      expectPlainReads(4);
+      // A refresh installs a new SDK index; the fast path follows it.
+      when(dataProvider.getContextData())
+          .thenAnswer((_) => refreshDataFutureReady);
+      await context.refresh();
+      context.getTreatment(name);
+      context.getVariableValue(key, null);
+      expectPlainReads(4);
+      // A caller-supplied index takes the full path, read through once.
+      context.index_ = Map.of(context.index_);
+      expectPlainReads(0);
+    });
+
+    test('rule and audience revalidation stays off the plain fast path',
+        () async {
+      final context = createReadyContext();
+      await context.waitUntilReady();
+      const name = 'exp_test_ab';
+      context.getTreatment(name);
+
+      int plainReadsOf(void Function() change) {
+        change();
+        ContextCounters.reset();
+        context.peekTreatment(name);
+        final int first = ContextCounters.plainUnitHits;
+        context.peekTreatment(name);
+        expect(ContextCounters.plainUnitHits, first + 1);
+        return first;
+      }
+
+      expect(plainReadsOf(() => context.setAttribute('tier', 'gold')), 0);
+      final payload = data.experiments.firstWhere((e) => e.name == name).toMap()
+        ..['assignmentRules'] =
+            '{"rules":[{"type":"assign","environments":[],"conditions":'
+                '{"eq":[{"var":"tier"},{"value":"none"}]},"variant":1}]}';
+      expect(
+          plainReadsOf(() => context.setData(ContextData(experiments: [
+                for (final e in data.experiments)
+                  e.name == name ? Experiment.fromMap(payload) : e
+              ]))),
+          0);
+    });
+
+    test('a failed factory context reads through the plain fast path',
+        () async {
+      final context = createContextWithDefaultConfig(dataFutureFailed);
+      dataFutureFailed.completeError(Exception('FAILED'));
+      await context.waitUntilReady();
+      expect(context.isFailed(), isTrue);
+      context.peekTreatment('exp_test_ab');
+      ContextCounters.reset();
+      expect(context.peekTreatment('exp_test_ab'), 0);
+      expect(ContextCounters.plainUnitHits, 1);
+    });
 
     test('a factory context still consults a caller-supplied index', () async {
       final context = createReadyContext();
