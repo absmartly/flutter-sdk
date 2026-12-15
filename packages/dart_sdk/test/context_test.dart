@@ -3833,6 +3833,92 @@ void main() {
       expect(context.exposures_, hasLength(2));
     });
 
+    // As reject-matrix, but the install changes the served variant's config
+    // too: 2.x cached the resolution and kept serving it.
+    for (final viaIndex in [false, true]) {
+      for (final trigger in ['override', 'custom assignment']) {
+        test(
+            'a rejected slot meets an install changing the served config '
+            '(${viaIndex ? 'caller index' : 'getExperiment override'}, $trigger)',
+            () async {
+          const name = 'exp_test_ab';
+          ContextData changed() => withExperiment(name, (e) {
+                for (int i = 0; i < (e['variants'] as List).length; ++i) {
+                  e['variants'][i]['config'] = '{"banner.border":${10 + i}}';
+                }
+              });
+          final config = ContextConfig.create()
+            ..setUnits(units)
+            ..setPublishDelay(-1);
+          final context = viaIndex
+              ? Context.create(clock, config, dataFutureReady, dataProvider,
+                  eventHandler, variableParser, audienceMatcher, eventLogger)
+              : _LookupHookContext(clock, config, dataFutureReady, dataProvider,
+                  eventHandler, variableParser, audienceMatcher, eventLogger);
+          await context.waitUntilReady();
+          final index = _CountingIndex(context.index_);
+          if (viaIndex) context.index_ = index;
+          expect(context.getTreatment(name), 1);
+          if (trigger == 'override') {
+            context.setOverride(name, 1);
+          } else {
+            context.setCustomAssignment(name, 0);
+          }
+          final replacement = changed();
+          void install(String _) {
+            context.setData(replacement);
+            if (viaIndex) {
+              index.backing = context.index_;
+              context.index_ = index;
+            }
+          }
+
+          if (viaIndex) {
+            index.onLookup = install;
+          } else {
+            (context as _LookupHookContext).onLookup = install;
+          }
+          final int served = trigger == 'override' ? 1 : 0;
+          for (int i = 0; i < 3; ++i) {
+            expect(context.getTreatment(name), served);
+            expect(context.getVariableValue('banner.border', -1),
+                served == 1 ? 1 : -1);
+          }
+          expect(context.exposures_, hasLength(2));
+        });
+      }
+    }
+
+    // A read nested in the lookup resolves under the new install and exposes;
+    // the outer read, under the definition the lookup returned, exposes once
+    // too, as in 2.x. Its result does not replace the nested slot, so later
+    // reads serve the install and expose nothing more.
+    test('a nested read under a reentrant install keeps its slot', () async {
+      const name = 'exp_test_ab';
+      final config = ContextConfig.create()
+        ..setUnits(units)
+        ..setPublishDelay(-1);
+      final context = _LookupHookContext(
+          clock,
+          config,
+          dataFutureReady,
+          dataProvider,
+          eventHandler,
+          variableParser,
+          audienceMatcher,
+          eventLogger);
+      await context.waitUntilReady();
+      final replacement = withExperiment(name, (e) => e['iteration'] = 2);
+      context.onLookup = (_) {
+        context.setData(replacement);
+        context.getTreatment(name);
+      };
+      expect(context.getTreatment(name), 1);
+      expect(context.getTreatment(name), 1);
+      expect(context.getTreatment(name), 1);
+      expect(context.exposures_, hasLength(2));
+    });
+
     test('a variable key whose first candidate is warm but unassigned',
         () async {
       final first = data.experiments.firstWhere((e) => e.name == 'exp_test_ab');

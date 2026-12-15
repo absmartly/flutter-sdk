@@ -1677,7 +1677,7 @@ class Context {
       // changing it, so the one in place before the lookup still holds the
       // definition the slot was read under.
       final Map<String, ExperimentVariables> beforeIndex = _sdkIndex;
-      final ExperimentVariables? experiment = getExperiment(experimentName);
+      ExperimentVariables? experiment = getExperiment(experimentName);
       final bool reinstalled = !identical(beforeIndex, _sdkIndex);
       // Without an install during the lookup and without switchbacks, a
       // unit slot is checked exactly as in 2.x.
@@ -1697,14 +1697,17 @@ class Context {
             _sdkIndex[experimentName], now, custom, override,
             rejected: rejected);
       }
+      experiment = _withGrid(experiment);
       final ExperimentVariables? current = _sdkIndex[experimentName];
-      // An override can install and return the new definition, possibly
-      // wrapped or copied. In that case reuse its slot, including any
-      // exposure the override already queued.
-      final ExperimentVariables? installed =
-          !reinstalled || identical(experiment, current)
-              ? current
-              : beforeIndex[experimentName];
+      // A lookup that installed data is read under the definition it looked
+      // up before, as 2.x read the returned one, unless it returned the
+      // installed switchback (possibly wrapped or copied): then its slots,
+      // including any exposure the override already queued, serve the read.
+      final ExperimentVariables? installed = experiment != null &&
+              experiment._switchback &&
+              identical(experiment._grid, current?._grid)
+          ? current
+          : beforeIndex[experimentName];
       Assignment? rejected;
       if ((experiment == null || !experiment._switchback) &&
           installed?._switchback != true) {
@@ -1729,6 +1732,40 @@ class Context {
     } finally {
       --sdkCallDepth;
     }
+  }
+
+  // An override may answer with its own ExperimentVariables over the data
+  // setData installed; 2.x read only its public fields. A switchback is
+  // served with the installed definition's grid, or with one built for that
+  // Experiment once, so the wrapper serves what the definition serves.
+  ExperimentVariables? _withGrid(final ExperimentVariables? experiment) {
+    if (experiment == null ||
+        experiment._grid != null ||
+        experiment.data.randomizationType != _randomizationSwitchback) {
+      return experiment;
+    }
+    final Experiment data = experiment.data;
+    final ExperimentVariables wrapped = ExperimentVariables()
+      ..data = data
+      ..variables = experiment.variables
+      .._ruleKey = _ruleKey(data);
+    final _SwitchbackGrid grid = _SwitchbackGrid(data);
+    wrapped
+      .._grid = grid
+      .._switchbackSources = SwitchbackServing.sources(grid.clusters);
+    // The installed switchback with the same identity is this one: its
+    // grid and generation keep the wrapper on that switchback's slots.
+    final ExperimentVariables? installed = _sdkIndex[data.name];
+    if (installed != null && _sameSwitchbackIdentity(installed, wrapped)) {
+      wrapped
+        .._grid = installed._grid
+        .._switchbackSources = installed._switchbackSources
+        .._switchbackServable = installed._switchbackServable
+        .._switchbackGeneration = installed._switchbackGeneration;
+    } else {
+      wrapped._switchbackServable = _switchbackScheduleServable(wrapped);
+    }
+    return wrapped;
   }
 
   late final _Guard _guard = _guardOf(this);
@@ -1791,11 +1828,11 @@ class Context {
       _dropSwitchbackEpoch(experimentName);
     }
 
-    // A lookup may return the switchback definition it read before an
-    // install it made. While that generation's slots are still held, its
+    // A lookup may return (or hide) the switchback definition it read before
+    // an install it made. While that generation's slots are still held, its
     // slot serves the read, as a unit slot does, without being written.
     final bool readsReplacedEpoch =
-        !canUseCache && !filtered && installed != null && installed._switchback;
+        !canUseCache && installed != null && installed._switchback;
     Assignment? cached =
         canUseCache || readsReplacedEpoch ? assignmentCache_[cacheKey] : null;
     // A filtered fallback belongs to the switchback generation it was read
@@ -1812,7 +1849,6 @@ class Context {
         return cached;
       }
     }
-
     // cache miss or out-dated
     final Assignment assignment = _SdkAssignment();
     assignment.name = experimentName;
@@ -1963,7 +1999,14 @@ class Context {
     // new. If a nested read already filled this slot, preserve its exposure
     // state when it also satisfies this read. An incompatible peek has no
     // exposure to preserve.
-    if (canUseCache && isInstalledEpoch()) {
+    // A read under a definition a nested read replaced (same generation) does
+    // not overwrite the exposed slot that read made under the installed one,
+    // as a unit read does not.
+    final bool replacedBeforeWrite =
+        !identical(installed, _sdkIndex[experimentName]) &&
+            cached != null &&
+            identical(assignmentCache_[cacheKey], cached);
+    if (canUseCache && isInstalledEpoch() && !replacedBeforeWrite) {
       final Assignment? newer = assignmentCache_[cacheKey];
       if (experiment != null &&
           experiment._switchback &&
@@ -1985,33 +2028,18 @@ class Context {
       if (experiment != null && experiment._switchback) {
         _retainSwitchbackPeriod(experimentName, experiment, periodIndex);
       }
-    } else if (!assignment._switchback &&
-        _servesInstalledVariables(assignment, _sdkIndex[experimentName])) {
+    } else if (!replacedBeforeWrite && !assignment._switchback) {
       // A unit read whose lookup returned another definition than the one
       // installed meanwhile. 2.x cached it, so the next read validates it
-      // instead of exposing again; one that would serve stale variables is
-      // left for the next read to resolve.
-      assignmentCache_[experimentName] = assignment;
+      // instead of exposing again, unless a read nested in the lookup
+      // already put a slot of its own there.
+      final Assignment? newer = assignmentCache_[experimentName];
+      if (newer == null || identical(newer, rejected)) {
+        assignmentCache_[experimentName] = assignment;
+      }
     }
 
     return assignment;
-  }
-
-  static bool _servesInstalledVariables(
-      final Assignment assignment, final ExperimentVariables? installed) {
-    if (installed == null) {
-      return true;
-    }
-    final int variant = assignment.variant;
-    final Map<String, dynamic>? variables =
-        variant >= 0 && variant < installed.variables.length
-            ? installed.variables[variant]
-            : null;
-    return assignment._hasVariables
-        ? variables != null &&
-            const DeepCollectionEquality()
-                .equals(assignment.variables, variables)
-        : variables == null;
   }
 
   // Validate a unit experiment's cached slot without comparing grids.

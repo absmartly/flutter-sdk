@@ -1144,6 +1144,151 @@ void main() {
     expect(guardEntriesForTest(context), 0);
   });
 
+  // An override answering with its own ExperimentVariables over the
+  // installed data, as 2.x allowed, serves the switchback's schedule.
+  test('a switchback read through a wrapping override serves its schedule',
+      () async {
+    late _WrappingContext context;
+    await h.create(dataOf([sb(2, hour)]),
+        subclass: (clock, config, data, provider, publisher, logger) =>
+            context = _WrappingContext(
+                clock, config, data, provider, publisher, logger));
+    expect(h.peekSchedule(context, 'exp_sb', hour, 12), expected2Arms);
+    h.clock.now = anchor + 3 * hour;
+    expect(context.getTreatment('exp_sb'), expected2Arms[3]);
+    expect(await h.publishExposures(context),
+        [exposure(1, 'exp_sb', expected2Arms[3], anchor + 3 * hour)]);
+  });
+
+  // The same wrapper over a definition a reentrant regrid replaced reads the
+  // replaced generation's slot once, and exposes under the new grid once.
+  for (final wrapNew in [false, true]) {
+    test(
+        'a wrapping override over a reentrant regrid exposes once per grid '
+        '(${wrapNew ? 'new' : 'old'} definition)', () async {
+      late _WrappingContext context;
+      await h.create(dataOf([sb(2, hour)]),
+          subclass: (clock, config, data, provider, publisher, logger) =>
+              context = _WrappingContext(
+                  clock, config, data, provider, publisher, logger));
+      h.clock.now = anchor + 10;
+      context.getTreatment('exp_sb');
+      h.clock.now = anchor + 20;
+      context.returnInstalled = wrapNew;
+      context.install = dataOf([sb(2, 2 * hour)]);
+      context.getTreatment('exp_sb');
+      context.getTreatment('exp_sb');
+      context.peekTreatment('exp_sb');
+      expect(await h.publishExposures(context), hasLength(2));
+    });
+  }
+
+  // A copy of the installed switchback built from its data map is that
+  // switchback: an equivalent reinstall during its lookup exposes nothing
+  // more; a new iteration exposes once.
+  for (final change in ['none', 'same', 'iteration', 'regrid']) {
+    for (final wrapNew in [true, false]) {
+      test(
+          'a data-copying override over a reentrant $change install '
+          '(${wrapNew ? 'new' : 'old'} definition)', () async {
+        late _WrappingContext context;
+        await h.create(dataOf([sb(2, hour)]),
+            subclass: (clock, config, data, provider, publisher, logger) =>
+                context = _WrappingContext(
+                    clock, config, data, provider, publisher, logger)
+                  ..copyData = true);
+        h.clock.now = anchor + 10;
+        context.getTreatment('exp_sb');
+        h.clock.now = anchor + 20;
+        if (change != 'none') {
+          context.returnInstalled = wrapNew;
+          context.install = dataOf([
+            sb(2, change == 'regrid' ? 2 * hour : hour)
+              ..iteration = change == 'iteration' ? 2 : 1
+          ]);
+        }
+        context.getTreatment('exp_sb');
+        context.getTreatment('exp_sb');
+        context.peekTreatment('exp_sb');
+        expect(await h.publishExposures(context),
+            hasLength(change == 'iteration' || change == 'regrid' ? 2 : 1));
+      });
+    }
+  }
+
+  // A hidden switchback whose lookup regrids it exposes its fallback once per
+  // grid, as a refresh between the reads does.
+  test('a hiding override that regrids exposes the fallback once per grid',
+      () async {
+    late _HookingContext context;
+    await h.create(dataOf([sb(2, hour)]),
+        subclass: (clock, config, data, provider, publisher, logger) =>
+            context = _HookingContext(
+                clock, config, data, provider, publisher, logger,
+                hookIn: 'getExperiment'));
+    h.clock.now = anchor + 10;
+    context.hideExperiment = true;
+    context.getTreatment('exp_sb');
+    context.hideExperiment = false;
+    context.onLookup = (_) {
+      context.onLookup = null;
+      context.setData(dataOf([sb(2, 2 * hour)]));
+      context.hideExperiment = true;
+    };
+    h.clock.now = anchor + 20;
+    for (int i = 0; i < 3; ++i) {
+      context.getTreatment('exp_sb');
+    }
+    expect(await h.publishExposures(context), hasLength(2));
+  });
+
+  // A lookup that installs a traffic change, reads the switchback itself
+  // under it, then returns the old definition: the outer read does not
+  // replace the slot the nested read exposed, so later reads expose nothing.
+  test('a nested read under a reentrant traffic change keeps its slot',
+      () async {
+    late _ReinstallingContext context;
+    await h.create(dataOf([sb(2, hour)]),
+        subclass: (clock, config, data, provider, publisher, logger) =>
+            context = _ReinstallingContext(
+                clock, config, data, provider, publisher, logger));
+    h.clock.now = anchor + 10;
+    context.getTreatment('exp_sb');
+    h.clock.now = anchor + 20;
+    context.install = dataOf([
+      sb(2, hour)..trafficSplit = [1.0, 0.0]
+    ]);
+    context.getTreatment('exp_sb');
+    final int afterOuter = context.getPendingCount();
+    context.getTreatment('exp_sb');
+    context.peekTreatment('exp_sb');
+    expect(context.getPendingCount(), afterOuter);
+  });
+
+  // A lookup that regrids, reads the switchback itself under the new grid,
+  // then returns the old definition: one exposure per grid, and none after.
+  test('a nested read under a reentrant regrid keeps its slot', () async {
+    late _HookingContext context;
+    await h.create(dataOf([sb(2, hour)]),
+        subclass: (clock, config, data, provider, publisher, logger) =>
+            context = _HookingContext(
+                clock, config, data, provider, publisher, logger,
+                hookIn: 'getExperiment'));
+    h.clock.now = anchor + 10;
+    context.getTreatment('exp_sb');
+    context.onLookup = (_) {
+      context.onLookup = null;
+      context.setData(dataOf([sb(2, 2 * hour)]));
+      context.getTreatment('exp_sb');
+    };
+    h.clock.now = anchor + 20;
+    context.getTreatment('exp_sb');
+    final int afterOuter = context.getPendingCount();
+    context.getTreatment('exp_sb');
+    context.getTreatment('exp_sb');
+    expect(context.getPendingCount(), afterOuter);
+  });
+
   test('a temporary custom arm in a nested peek does not duplicate exposure',
       () async {
     late _HookingContext context;
@@ -3074,6 +3219,89 @@ class _LenientExperiment extends LegacyExperiment {
   dynamic noSuchMethod(Invocation invocation) => null;
 }
 
+// Answers every lookup with its own ExperimentVariables over the installed
+// data, as an override written against 2.x may. [install] is installed
+// during the next lookup, which then wraps the old definition, or the new
+// one when [returnInstalled].
+class _WrappingContext extends Context {
+  _WrappingContext(
+      Clock clock,
+      ContextConfig config,
+      ContextData data,
+      ContextDataProvider provider,
+      ContextPublisher publisher,
+      ContextEventLogger logger)
+      : super(
+            clock,
+            config,
+            Completer<ContextData>()..complete(data),
+            provider,
+            publisher,
+            DefaultVariableParser(),
+            AudienceMatcher(DefaultAudienceDeserializer()),
+            logger);
+
+  ContextData? install;
+  bool returnInstalled = false;
+  // Rebuilds the Experiment from its map, as a serializing proxy would.
+  bool copyData = false;
+
+  @override
+  ExperimentVariables? getExperiment(String experimentName) {
+    ExperimentVariables? experiment = super.getExperiment(experimentName);
+    final ContextData? data = install;
+    if (data != null) {
+      install = null;
+      setData(data);
+      if (returnInstalled) {
+        experiment = super.getExperiment(experimentName);
+      }
+    }
+    return experiment == null
+        ? null
+        : (ExperimentVariables()
+          ..data = copyData
+              ? Experiment.fromMap(experiment.data.toMap())
+              : experiment.data
+          ..variables = experiment.variables);
+  }
+}
+
+// Installs [install] during its next lookup, reads the experiment under it,
+// then returns the definition it looked up before the install.
+class _ReinstallingContext extends Context {
+  _ReinstallingContext(
+      Clock clock,
+      ContextConfig config,
+      ContextData data,
+      ContextDataProvider provider,
+      ContextPublisher publisher,
+      ContextEventLogger logger)
+      : super(
+            clock,
+            config,
+            Completer<ContextData>()..complete(data),
+            provider,
+            publisher,
+            DefaultVariableParser(),
+            AudienceMatcher(DefaultAudienceDeserializer()),
+            logger);
+
+  ContextData? install;
+
+  @override
+  ExperimentVariables? getExperiment(String experimentName) {
+    final ExperimentVariables? experiment = super.getExperiment(experimentName);
+    final ContextData? data = install;
+    if (data != null) {
+      install = null;
+      setData(data);
+      getTreatment(experimentName);
+    }
+    return experiment;
+  }
+}
+
 // A caller index_ that installs [install] on its next lookup.
 class _InstallingIndex extends MapBase<String, ExperimentVariables> {
   _InstallingIndex(this.context) : backing = context.index_;
@@ -3334,7 +3562,8 @@ class _HookingContext extends Context {
         hookIn == 'getVariableAssignment') {
       onLookup?.call(this);
     }
-    return super.getExperiment(experimentName);
+    // The hook may hide the experiment from this lookup on.
+    return hideExperiment ? null : super.getExperiment(experimentName);
   }
 
   @override
