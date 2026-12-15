@@ -2028,6 +2028,50 @@ void main() {
     expect(context.getPendingCount(), 2);
   });
 
+  test('a matching rule wins even when switchback traffic is zero', () async {
+    final context = await h.create(dataOf([
+      sb(2, hour)
+        ..trafficSplit = [1.0, 0.0]
+        ..assignmentRules = assignVariant1,
+    ]));
+    h.clock.now = anchor + 10;
+
+    expect(context.getTreatment('exp_sb'), 1);
+    expect(await h.publishExposures(context),
+        [ruleExposure('exp_sb', 1, anchor + 10)]);
+  });
+
+  for (final refreshRules in [true, false]) {
+    test(
+        'same-outcome switchback rule revalidation is cached after '
+        '${refreshRules ? 'a rule refresh' : 'an unrelated attribute change'}',
+        () async {
+      final context = await h
+          .create(dataOf([sb(2, hour)..assignmentRules = assignVariant1]));
+      h.clock.now = anchor + 10;
+      expect(context.getTreatment('exp_sb'), 1);
+      expect(await h.publishExposures(context),
+          [ruleExposure('exp_sb', 1, anchor + 10)]);
+
+      if (refreshRules) {
+        await h.refreshTo(context, [
+          sb(2, hour)
+            ..assignmentRules =
+                '{"rules":[{"type":"assign","environments":[],"conditions":{"and":[{"eq":[{"var":"tier"},{"value":"gold"}]}]},"variant":1},'
+                    '{"type":"assign","environments":[],"variant":1}]}'
+        ]);
+      } else {
+        context.setAttribute('unrelated', true);
+      }
+      ContextCounters.ruleEvaluations = 0;
+      for (int i = 0; i < 3; ++i) {
+        expect(context.getTreatment('exp_sb'), 1);
+        expect(ContextCounters.ruleEvaluations, 1);
+      }
+      expect(await h.publishExposures(context), isEmpty);
+    });
+  }
+
   // A matching assignment rule wins over a custom assignment on a
   // switchback too.
   test('anAssignmentRuleWinsOverACustomAssignment', () async {
