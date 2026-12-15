@@ -4,6 +4,7 @@
 // isolate and resolves synchronously.
 import 'dart:async';
 import 'dart:collection';
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:absmartly_dart/src/ab_smartly.dart';
@@ -1215,6 +1216,234 @@ void main() {
       });
     }
   }
+
+  // A switchback only an override serves, absent from the payload or in
+  // place of a unit experiment, keeps its slots across reads: one exposure.
+  for (final inPlaceOfUnit in [false, true]) {
+    test(
+        'an injected switchback exposes once '
+        '(${inPlaceOfUnit ? 'in place of a unit experiment' : 'absent'})',
+        () async {
+      final injected = Experiment.fromMap(sb(2, hour).toMap()
+        ..['name'] = inPlaceOfUnit ? 'exp_unit' : 'exp_injected'
+        ..['id'] = 77);
+      late _InjectingContext context;
+      await h.create(
+          dataOf([
+            sb(2, hour),
+            if (inPlaceOfUnit)
+              asUnit(switchback(77, 'exp_unit', 2, hour))..unitType = unitType
+          ]),
+          subclass: (clock, config, data, provider, publisher, logger) =>
+              context = _InjectingContext(
+                  clock, config, data, provider, publisher, logger, injected));
+      for (int i = 1; i <= 5; ++i) {
+        h.clock.now = anchor + 2 * hour + 7 * i;
+        context.getTreatment(injected.name);
+      }
+      expect(await h.publishExposures(context), hasLength(1));
+    });
+  }
+
+  // An override that keeps answering with the definition it held before a
+  // refresh: one exposure for it, one more once the installed definition is
+  // read, as for a refresh between the reads.
+  for (final change in ['same', 'iteration', 'period', 'traffic']) {
+    test('an override frozen on a definition across a $change refresh',
+        () async {
+      late _InjectingContext context;
+      await h.create(dataOf([sb(2, hour)]),
+          subclass: (clock, config, data, provider, publisher, logger) =>
+              context = _InjectingContext(
+                  clock, config, data, provider, publisher, logger, null));
+      h.clock.now = anchor + 2 * hour + 1000;
+      context.getTreatment('exp_sb');
+      final held = context.index_['exp_sb']!.data;
+      context.injected = Experiment.fromMap(held.toMap());
+      context.setData(dataOf([
+        change == 'period'
+            ? sb(2, 2 * hour)
+            : (sb(2, hour)
+              ..iteration = change == 'iteration' ? 2 : 1
+              ..trafficSplit = change == 'traffic' ? [0.5, 0.5] : [0.0, 1.0])
+      ]));
+      for (int i = 1; i <= 5; ++i) {
+        h.clock.now += 7;
+        context.getTreatment('exp_sb');
+      }
+      context.injected = null;
+      for (int i = 1; i <= 3; ++i) {
+        h.clock.now += 7;
+        context.getTreatment('exp_sb');
+      }
+      expect(
+          await h.publishExposures(context),
+          hasLength(change == 'same'
+              ? 1
+              : change == 'traffic'
+                  ? 2
+                  : 3));
+    });
+  }
+
+  // An assignment rule applies to a switchback an override serves, wrapped or
+  // injected, as to an installed one; an unservable schedule exposes nothing.
+  for (final injected in [false, true]) {
+    test(
+        'a rule and an unservable schedule through an '
+        '${injected ? 'injecting' : 'wrapping'} override', () async {
+      Experiment rule() => sb(2, hour)
+        ..assignmentRules =
+            '{"rules":[{"type":"assign","variant":1,"environments":[],"conditions":{"value":true}}]}';
+      late _InjectingContext context;
+      await h.create(dataOf([if (!injected) rule()]),
+          subclass: (clock, config, data, provider, publisher, logger) =>
+              context = _InjectingContext(clock, config, data, provider,
+                  publisher, logger, injected ? rule() : null)
+                ..wrapInstalled = true);
+      h.clock.now = anchor + 2 * hour + 1000;
+      for (int i = 0; i < 3; ++i) {
+        expect(context.getTreatment('exp_sb'), 1);
+      }
+      expect((await h.publishExposures(context)).map((e) => e.ruleOverride),
+          [true]);
+
+      final unservable = sb(2, hour)..switchbackStartAt = anchor + 1234;
+      context.injected = injected ? unservable : null;
+      context.setData(dataOf([if (!injected) unservable]));
+      for (int i = 0; i < 3; ++i) {
+        expect(context.getTreatment('exp_sb'), 0);
+      }
+      expect(await h.publishExposures(context), isEmpty);
+    });
+  }
+
+  // A switchback whose rules depend on a split shorter than its arms has no
+  // servable schedule, even under a matching installed grid.
+  test('a served copy with a one-arm split is not servable', () async {
+    late _InjectingContext context;
+    await h.create(dataOf([sb(2, hour)]),
+        subclass: (clock, config, data, provider, publisher, logger) =>
+            context = _InjectingContext(clock, config, data, provider,
+                publisher, logger, sb(2, hour)..split = [1.0]));
+    h.clock.now = anchor + 2 * hour + 1000;
+    expect(context.getTreatment('exp_sb'), 0);
+    expect(await h.publishExposures(context), isEmpty);
+  });
+
+  // A slot the read's own earlier state left in the cache is not a nested
+  // read's: after setOverride, a lookup reinstalling equivalent data and
+  // returning its earlier definition exposes the override once.
+  for (final trigger in ['override', 'custom assignment']) {
+    test('a $trigger meets an equivalent reinstall during its lookup',
+        () async {
+      late _ReinstallingContext context;
+      await h.create(dataOf([sb(2, hour)]),
+          subclass: (clock, config, data, provider, publisher, logger) =>
+              context = _ReinstallingContext(
+                  clock, config, data, provider, publisher, logger)
+                ..readNested = false);
+      h.clock.now = anchor + 2 * hour + 1000;
+      context.getTreatment('exp_sb');
+      if (trigger == 'override') {
+        context.setOverride('exp_sb', 1);
+      } else {
+        context.setCustomAssignment('exp_sb', 1);
+      }
+      context.install = dataOf([sb(2, hour)]);
+      for (int i = 0; i < 3; ++i) {
+        h.clock.now += 1000;
+        context.getVariableValue('sb.arm', -1);
+      }
+      expect(await h.publishExposures(context), hasLength(2));
+    });
+  }
+
+  // A unit-only payload read through a plain subclass takes the 2.x check,
+  // even when the override returns the installed definition unchanged.
+  test('a unit-only subclass read takes the 2.x unit check', () async {
+    late _InjectingContext context;
+    await h.create(dataOf([asUnit(sb(2, hour))]),
+        subclass: (clock, config, data, provider, publisher, logger) =>
+            context = _InjectingContext(
+                clock, config, data, provider, publisher, logger, null));
+    context.getTreatment('exp_sb');
+    ContextCounters.reset();
+    context.getTreatment('exp_sb');
+    expect(ContextCounters.unitLookupChecks, 1);
+
+    // With a switchback installed, the SDK's own definitions are not checked
+    // for a missing grid; a customer's are.
+    context.setData(dataOf([sb(2, hour), switchback(2, 'exp_other', 2, hour)]));
+    h.clock.now = anchor + 10;
+    context.getTreatment('exp_sb');
+    ContextCounters.reset();
+    context.getTreatment('exp_sb');
+    expect(ContextCounters.customDefinitionChecks, 0);
+    context.wrapInstalled = true;
+    context.getTreatment('exp_sb');
+    expect(ContextCounters.customDefinitionChecks, 1);
+  });
+
+  // An override that serves its own copy of the switchback both before and
+  // after an iteration refresh: one exposure per iteration.
+  test('a served copy follows the installed switchback across a refresh',
+      () async {
+    late _InjectingContext context;
+    await h.create(dataOf([sb(2, hour)]),
+        subclass: (clock, config, data, provider, publisher, logger) =>
+            context = _InjectingContext(
+                clock, config, data, provider, publisher, logger, null));
+    final copy = Experiment.fromMap(sb(2, hour).toMap());
+    context.injected = copy;
+    h.clock.now = anchor + 2 * hour + 1000;
+    context.getTreatment('exp_sb');
+    context.setData(dataOf([sb(2, hour)..iteration = 2]));
+    context.setData(dataOf([sb(2, hour)]));
+    for (int i = 0; i < 3; ++i) {
+      h.clock.now += 7;
+      context.getTreatment('exp_sb');
+    }
+    expect(await h.publishExposures(context), hasLength(2));
+  });
+
+  // Two injected switchbacks never share slots, and neither collides with
+  // the epoch of one the SDK installs later under the same name.
+  test('an injected switchback does not share an installed epoch', () async {
+    late _InjectingContext context;
+    final injected = Experiment.fromMap((switchback(1, 'exp_sb', 2, 2 * hour)
+          ..switchbackStartAt = anchor)
+        .toMap());
+    await h.create(dataOf([]),
+        subclass: (clock, config, data, provider, publisher, logger) =>
+            context = _InjectingContext(
+                clock, config, data, provider, publisher, logger, injected));
+    h.clock.now = anchor + 2 * hour + 1000;
+    context.getTreatment('exp_sb');
+    context.injected = null;
+    context.setData(dataOf([sb(2, hour)]));
+    context.getTreatment('exp_sb');
+    context.getTreatment('exp_sb');
+    expect(await h.publishExposures(context), hasLength(2));
+  });
+
+  // Two different switchbacks an override alternates for one name are two
+  // epochs: each grid change exposes, as a refresh between them would.
+  test('alternating injected grids expose once per change', () async {
+    late _InjectingContext context;
+    await h.create(dataOf([switchback(2, 'exp_other', 2, hour)]),
+        subclass: (clock, config, data, provider, publisher, logger) =>
+            context = _InjectingContext(
+                clock, config, data, provider, publisher, logger, null));
+    h.clock.now = anchor + 2 * hour + 1000;
+    final a = Experiment.fromMap(switchback(1, 'exp_sb', 2, 2 * hour).toMap());
+    final b = Experiment.fromMap(switchback(1, 'exp_sb', 2, 3 * hour).toMap());
+    for (final served in [a, b, a, b]) {
+      context.injected = served;
+      context.getTreatment('exp_sb');
+    }
+    expect(await h.publishExposures(context), hasLength(4));
+  });
 
   // A hidden switchback whose lookup regrids it exposes its fallback once per
   // grid, as a refresh between the reads does.
@@ -3288,6 +3517,7 @@ class _ReinstallingContext extends Context {
             logger);
 
   ContextData? install;
+  bool readNested = true;
 
   @override
   ExperimentVariables? getExperiment(String experimentName) {
@@ -3296,9 +3526,55 @@ class _ReinstallingContext extends Context {
     if (data != null) {
       install = null;
       setData(data);
-      getTreatment(experimentName);
+      if (readNested) {
+        getTreatment(experimentName);
+      }
     }
     return experiment;
+  }
+}
+
+// Serves [injected] for its name as an override's own ExperimentVariables,
+// and with [wrapInstalled] wraps every other definition the same way.
+class _InjectingContext extends Context {
+  _InjectingContext(
+      Clock clock,
+      ContextConfig config,
+      ContextData data,
+      ContextDataProvider provider,
+      ContextPublisher publisher,
+      ContextEventLogger logger,
+      this.injected)
+      : super(
+            clock,
+            config,
+            Completer<ContextData>()..complete(data),
+            provider,
+            publisher,
+            DefaultVariableParser(),
+            AudienceMatcher(DefaultAudienceDeserializer()),
+            logger);
+
+  Experiment? injected;
+  bool wrapInstalled = false;
+
+  @override
+  ExperimentVariables? getExperiment(String experimentName) {
+    final Experiment? served = injected;
+    if (served != null && served.name == experimentName) {
+      return ExperimentVariables()
+        ..data = served
+        ..variables = [
+          for (final variant in served.variants)
+            jsonDecode(variant.config ?? '{}') as Map<String, dynamic>
+        ];
+    }
+    final ExperimentVariables? experiment = super.getExperiment(experimentName);
+    return wrapInstalled && experiment != null
+        ? (ExperimentVariables()
+          ..data = experiment.data
+          ..variables = experiment.variables)
+        : experiment;
   }
 }
 
