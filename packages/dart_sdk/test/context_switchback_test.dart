@@ -1062,6 +1062,35 @@ void main() {
     });
   }
 
+  // A unit-only context reads no clock for a variable lookup. When an
+  // override installs a switchback during it and a later override re-reads
+  // the slot, the exposure keeps the reading of the read that returned it.
+  test(
+      'a switchback installed during a clockless variable lookup keeps its '
+      'returned reading', () async {
+    late _HookingContext context;
+    await h.create(dataOf([asUnit(sb(2, hour))]),
+        subclass: (clock, config, data, provider, publisher, logger) =>
+            context = _HookingContext(
+                clock, config, data, provider, publisher, logger,
+                hookIn: 'getVariableAssignment',
+                peekAfterSuper: 'getAssignment'));
+    h.clock.now = anchor + 10;
+    context.onLookup = (_) {
+      context.onLookup = null;
+      context.setData(dataOf([sb(2, hour)]));
+    };
+    context.afterSuper = (_) {
+      context.afterSuper = null;
+      // The same period, so the peek re-reads the returned slot.
+      h.clock.now = anchor + 20;
+      context.peekTreatment('exp_sb');
+    };
+    expect(context.getVariableValue('sb.arm', -1), expected2Arms[0]);
+    expect(await h.publishExposures(context),
+        [exposure(1, 'exp_sb', expected2Arms[0], anchor + 10)]);
+  });
+
   test('a temporary custom arm in a nested peek does not duplicate exposure',
       () async {
     late _HookingContext context;

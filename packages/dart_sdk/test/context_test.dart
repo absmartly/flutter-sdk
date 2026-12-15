@@ -3524,6 +3524,157 @@ void main() {
       expect(ContextCounters.plainUnitHits, 1);
     });
 
+    ContextData withExperiment(
+        String name, void Function(Map<String, dynamic> experiment) edit) {
+      Experiment edited(Experiment experiment) {
+        final Map<String, dynamic> map = experiment.toMap();
+        edit(map);
+        return Experiment.fromMap(map);
+      }
+
+      return ContextData(experiments: [
+        for (final experiment in data.experiments)
+          experiment.name == name ? edited(experiment) : experiment
+      ]);
+    }
+
+    for (final wrapped in [
+      'getExperiment override',
+      'copying index',
+      'data-copying getExperiment override',
+      'variables-copying getExperiment override',
+      'getExperiment override wrapping the new install'
+    ]) {
+      for (final change in ['none', 'same', 'config', 'iteration']) {
+        test(
+            'a reentrant $change install through a wrapping $wrapped keeps '
+            'the exposed decision of the definition it returns', () async {
+          const name = 'exp_test_ab';
+          final config = ContextConfig.create()
+            ..setUnits(units)
+            ..setPublishDelay(-1);
+          final viaIndex = wrapped == 'copying index';
+          final copiesData = wrapped.startsWith('data-copying');
+          final context = viaIndex
+              ? createReadyContext()
+              : _LookupHookContext(clock, config, dataFutureReady, dataProvider,
+                  eventHandler, variableParser, audienceMatcher, eventLogger);
+          await context.waitUntilReady();
+          final index = _CountingIndex(context.index_)..copies = true;
+          if (viaIndex) {
+            context.index_ = index;
+          } else {
+            (context as _LookupHookContext)
+              ..wrap = true
+              ..copyData = copiesData
+              ..copyVariables = wrapped.startsWith('variables-copying')
+              ..returnInstalled = wrapped.endsWith('the new install');
+          }
+          expect(context.getTreatment(name), 1);
+
+          if (change != 'none') {
+            final replacement = change == 'same'
+                ? withExperiment(name, (_) {})
+                : withExperiment(name, (e) {
+                    if (change == 'config') {
+                      e['variants'][1]['config'] = '{"banner.border":8}';
+                    } else {
+                      e['iteration'] = 999;
+                    }
+                  });
+            void install(String _) {
+              context.setData(replacement);
+              if (viaIndex) {
+                index.backing = context.index_;
+                context.index_ = index;
+              }
+            }
+
+            if (viaIndex) {
+              index.onLookup = install;
+            } else {
+              (context as _LookupHookContext).onLookup = install;
+            }
+          }
+          expect(context.getTreatment(name), 1);
+          expect(context.getTreatment(name), 1);
+          // 2.x re-exposes only a new iteration, once, on the read after the
+          // install.
+          expect(context.exposures_.map((e) => e.variant),
+              change == 'iteration' ? [1, 1] : [1]);
+        });
+      }
+    }
+
+    test('a variable key whose first candidate is warm but unassigned',
+        () async {
+      final first = data.experiments.firstWhere((e) => e.name == 'exp_test_ab');
+      final unassigned = Experiment.fromMap(first.toMap()
+        ..['name'] = 'exp_aaa_first'
+        ..['id'] = 0
+        ..['unitType'] = 'device_id');
+      final context = createReadyContextWithData(
+          ContextData(experiments: [unassigned, first]));
+      await context.waitUntilReady();
+      context.peekTreatment('exp_aaa_first');
+      expect(context.getVariableValue('banner.border', 'd'), 1);
+      expect(context.getVariableValue('banner.border', 'd'), 1);
+      expect(context.exposures_.map((e) => '${e.name}:${e.variant}'),
+          ['exp_test_ab:1']);
+    });
+
+    for (final replacement in ['empty', 'another context']) {
+      test('a warm slot after index_ is replaced by $replacement', () async {
+        const name = 'exp_test_ab';
+        final context = createReadyContext();
+        await context.waitUntilReady();
+        expect(context.getTreatment(name), 1);
+        final other = createReadyContextWithData(
+            withExperiment(name, (e) => e['iteration'] = 7));
+        await other.waitUntilReady();
+        final index = _CountingIndex(replacement == 'empty'
+            ? <String, ExperimentVariables>{}
+            : other.index_);
+        context.index_ = index;
+        final expected = replacement == 'empty' ? 0 : 1;
+        for (int i = 0; i < 3; ++i) {
+          final before = index.lookups;
+          expect(context.getTreatment(name), expected);
+          expect(index.lookups - before, 1);
+        }
+        // The replacement serves another definition: exposed once more, as
+        // in 2.x.
+        expect(context.exposures_.map((e) => e.variant), [1, expected]);
+      });
+    }
+
+    test('an exposing switchback read looks up a caller index once', () async {
+      final bytes = await getResourceBytes('switchback_context.json');
+      final switchbackData = deser.deserialize(bytes, 0, bytes.length)!;
+      final config = ContextConfig.create()
+        ..setUnits({'session_id': 'abc', 'store_id': 'porto'})
+        ..setPublishDelay(-1);
+      final context = Context.create(
+          Clock.fixed(1767225600000 + 2 * 3600000 + 1000),
+          config,
+          Completer<ContextData>()..complete(switchbackData),
+          dataProvider,
+          eventHandler,
+          variableParser,
+          audienceMatcher,
+          eventLogger);
+      await context.waitUntilReady();
+      final index = _CountingIndex(context.index_);
+      context.index_ = index;
+      context.setAttribute('store', {'key': 'porto'});
+      context.peekTreatment('exp_test_switchback');
+      context.setAttribute('store', {'key': 'lisbon'});
+      final before = index.lookups;
+      context.getTreatment('exp_test_switchback');
+      expect(index.lookups - before, 1);
+      expect(context.exposures_, hasLength(1));
+    });
+
     test('a factory context still consults a caller-supplied index', () async {
       final context = createReadyContext();
       await context.waitUntilReady();
@@ -4707,14 +4858,35 @@ class _LookupHookContext extends Context {
       super.eventLogger);
 
   void Function(String)? onLookup;
+  // Answers with a new ExperimentVariables over the same definition, or over
+  // an equal copy of it.
+  bool wrap = false;
+  bool copyData = false;
+  bool copyVariables = false;
+  // Answers with the definition installed once the callback ran.
+  bool returnInstalled = false;
 
   @override
   ExperimentVariables? getExperiment(String experimentName) {
-    final experiment = super.getExperiment(experimentName);
+    var experiment = super.getExperiment(experimentName);
     final callback = onLookup;
     onLookup = null;
     callback?.call(experimentName);
-    return experiment;
+    if (returnInstalled) {
+      experiment = super.getExperiment(experimentName);
+    }
+    return wrap && experiment != null
+        ? (ExperimentVariables()
+          ..data = copyData
+              ? Experiment.fromMap(experiment.data.toMap())
+              : experiment.data
+          ..variables = copyVariables
+              ? [
+                  for (final v in experiment.variables)
+                    v == null ? null : {...v}
+                ]
+              : experiment.variables)
+        : experiment;
   }
 }
 
@@ -4975,31 +5147,38 @@ class _StringUnitsConfig extends ContextConfig {
 }
 
 class _CountingIndex extends MapBase<String, ExperimentVariables> {
-  _CountingIndex(this._map);
+  _CountingIndex(this.backing);
 
-  final Map<String, ExperimentVariables> _map;
+  Map<String, ExperimentVariables> backing;
   int lookups = 0;
+  // Answers with a new ExperimentVariables over the same definition.
+  bool copies = false;
   // Runs once, after the first lookup has read its answer.
   void Function(String)? onLookup;
 
   @override
   ExperimentVariables? operator [](Object? key) {
     lookups++;
-    final ExperimentVariables? answer = _map[key];
+    final ExperimentVariables? answer = backing[key];
     final callback = onLookup;
     onLookup = null;
     callback?.call(key as String);
-    return answer;
+    return copies && answer != null
+        ? (ExperimentVariables()
+          ..data = answer.data
+          ..variables = answer.variables)
+        : answer;
   }
 
   @override
-  void operator []=(String key, ExperimentVariables value) => _map[key] = value;
+  void operator []=(String key, ExperimentVariables value) =>
+      backing[key] = value;
   @override
-  void clear() => _map.clear();
+  void clear() => backing.clear();
   @override
-  Iterable<String> get keys => _map.keys;
+  Iterable<String> get keys => backing.keys;
   @override
-  ExperimentVariables? remove(Object? key) => _map.remove(key);
+  ExperimentVariables? remove(Object? key) => backing.remove(key);
 }
 
 class _CountingMap extends MapBase<String, String> {
