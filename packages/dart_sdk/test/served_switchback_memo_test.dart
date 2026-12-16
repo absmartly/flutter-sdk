@@ -1,5 +1,10 @@
 // A switchback served through a getExperiment override keeps its derived
 // definition while every input of it is unchanged, and follows each edit.
+// VM-only: compiled to JavaScript, equal strings are identical, so the rule
+// comparison counters read differently.
+@TestOn('vm')
+library served_switchback_memo_test;
+
 import 'dart:async';
 import 'dart:convert';
 

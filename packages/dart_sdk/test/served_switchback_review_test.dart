@@ -1,6 +1,8 @@
 // Served switchbacks: removed rules stop applying at once, rule strings
 // are compared by identity once seen, wrappers keep their own variables and
 // the installed generation, and an injected switchback parses its rules once.
+// A wrapped unit experiment is served as in 2.x while a switchback is
+// installed.
 import 'dart:async';
 import 'dart:convert';
 
@@ -126,7 +128,75 @@ const String splitRule3 =
 const String always1 =
     '{"rules":[{"type":"assign","variant":1,"environments":[],"conditions":{"value":true}}]}';
 
+// Serves exp_u through a wrapper of its installed definition's own
+// Experiment, with variables of its own.
+class WrappingUnit extends Context {
+  WrappingUnit(Clock c, ContextConfig cfg, ContextData d, Pub p)
+      : super(
+            c,
+            cfg,
+            Completer<ContextData>()..complete(d),
+            NoProvider(),
+            p,
+            DefaultVariableParser(),
+            AudienceMatcher(DefaultAudienceDeserializer()),
+            null);
+  @override
+  ExperimentVariables? getExperiment(String n) {
+    final e = super.getExperiment(n);
+    if (n != 'exp_u' || e == null) return e;
+    return ExperimentVariables()
+      ..data = e.data
+      ..variables = [
+        for (int i = 0; i < e.variables.length; ++i) {'u.arm': 100 + i}
+      ];
+  }
+}
+
+Map<String, dynamic> unitWithRule() => {
+      ...sb(rules: always1),
+      'id': 9,
+      'name': 'exp_u',
+      'unitType': 'session_id',
+      'variants': [
+        {'name': 'A', 'config': '{"u.arm":0}'},
+        {'name': 'B', 'config': '{"u.arm":1}'}
+      ],
+      'randomizationType': null,
+      'switchbackClusters': null,
+      'switchbackStartAt': null,
+      'switchbackPeriodMs': null,
+      'switchbackDesignType': null,
+    };
+
 void main() {
+  // 2.x does not evaluate the rules of a unit experiment an override serves,
+  // and serves the override's variables, whether or not a switchback is
+  // installed.
+  for (final withSwitchback in [false, true]) {
+    test(
+        'a wrapped installed unit experiment is read as in 2.x '
+        '(switchback installed: $withSwitchback)', () async {
+      final cfg = ContextConfig.create()..setPublishDelay(-1);
+      cfg.setUnit('store_id', 'u1');
+      cfg.setUnit('session_id', 'e791e240fcd3df7d238cfc285f475e8152fcc0ec');
+      final pub = Pub();
+      final c = WrappingUnit(
+          MClock(anchor + 2 * hour + 1000),
+          cfg,
+          ContextData.fromMap(jsonDecode(jsonEncode({
+            'experiments': [unitWithRule(), if (withSwitchback) sb()]
+          }))),
+          pub);
+      c.setAttribute('store_key', 'store-42');
+      await c.waitUntilReady();
+      expect(c.getTreatment('exp_u'), 0);
+      expect(c.getVariableValue('u.arm', -1), 100);
+      await c.publish();
+      expect([for (final e in pub.exposures) e.ruleOverride], [false]);
+    });
+  }
+
   // A switchback an override serves parses its rules once, however often
   // revalidated.
   test('an injected switchback parses its rules once', () async {

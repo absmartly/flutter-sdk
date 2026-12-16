@@ -1787,7 +1787,6 @@ class Context {
         ..variables = experiment.variables
         .._ruleKey = current._ruleKey
         .._rulesOwner = current
-        .._rules = current._rules
         .._holdouts = current._holdouts
         .._grid = current._grid
         .._switchbackSources = current._switchbackSources
