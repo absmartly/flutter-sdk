@@ -1651,6 +1651,51 @@ void main() {
     });
   }
 
+  // An in-place edit of the installed switchback's Experiment is not served,
+  // through a pass-through wrapper or not: both use the definition setData
+  // took.
+  for (final wrapped in [false, true]) {
+    test(
+        'an in-place edit of the installed switchback '
+        '(${wrapped ? 'wrapped' : 'unwrapped'})', () async {
+      late _InjectingContext context;
+      await h.create(dataOf([sb(2, hour)]),
+          subclass: (clock, config, data, provider, publisher, logger) =>
+              context = _InjectingContext(
+                  clock, config, data, provider, publisher, logger, null)
+                ..wrapInstalled = wrapped);
+      h.clock.now = anchor + 2 * hour + 1000;
+      final int before = context.getTreatment('exp_sb');
+      context.index_['exp_sb']!.data.switchbackPeriodMs = 2 * hour;
+      h.clock.now += 7;
+      expect(context.getTreatment('exp_sb'), before);
+      expect(await h.publishExposures(context), hasLength(1));
+    });
+  }
+
+  // A wrapper over the installed switchback reuses its parsed rules: warm
+  // reads parse nothing.
+  test('a wrapped installed switchback with rules parses them once', () async {
+    late _InjectingContext context;
+    final rules =
+        '{"rules":[{"type":"assign","variant":1,"environments":[],"conditions":{"value":true}}]}';
+    await h.create(dataOf([sb(2, hour)..assignmentRules = rules]),
+        subclass: (clock, config, data, provider, publisher, logger) =>
+            context = _InjectingContext(
+                clock, config, data, provider, publisher, logger, null)
+              ..wrapInstalled = true);
+    h.clock.now = anchor + 2 * hour + 1000;
+    expect(context.getTreatment('exp_sb'), 1);
+    ContextCounters.reset();
+    context.setAttribute('unrelated', 1);
+    for (int i = 0; i < 5; ++i) {
+      h.clock.now += 7;
+      expect(context.getTreatment('exp_sb'), 1);
+      context.setAttribute('unrelated', i);
+    }
+    expect(ContextCounters.ruleParses, 0);
+  });
+
   // SDK-built definitions are never checked for a missing grid, on the 2.x
   // unit check nor on the switchback path.
   test('SDK-built definitions skip the customer switchback check', () async {

@@ -1429,16 +1429,22 @@ class Context {
   // experiment's own no-unit result (its full-on variant, otherwise 0).
   // A switchback's split rule randomizes over its serving unit [unitType]
   // (the Collector resets its assigner to the serving unit).
+  List _parseRules(final Experiment experiment) {
+    ContextCounters.ruleParses++;
+    return audienceMatcher_.parseRules(experiment.assignmentRules ?? "") ??
+        const [];
+  }
+
   _RuleResult? _resolveRule(final ExperimentVariables entry,
       final Map<String, dynamic> attrs, final bool unitPinnedMissing,
       {String? unitType}) {
     final Experiment experiment = entry.data;
     final int variantCount = experiment.variants.length;
     // Parsed once per installed experiment; invalid rules are cached as an
-    // empty list so they are not parsed again until the next refresh.
-    final List rules = entry._rules ??=
-        audienceMatcher_.parseRules(experiment.assignmentRules ?? "") ??
-            const [];
+    // empty list so they are not parsed again until the next refresh. A
+    // definition an override wraps shares its source's cache.
+    final ExperimentVariables owner = entry._rulesOwner ?? entry;
+    final List rules = entry._rules = owner._rules ??= _parseRules(experiment);
     ContextCounters.ruleEvaluations++;
     final RuleAction? action =
         audienceMatcher_.evaluateParsedRules(rules, _environmentName, attrs);
@@ -1769,11 +1775,29 @@ class Context {
       return experiment;
     }
     final Experiment data = experiment.data;
+    final ExperimentVariables? current = _sdkIndex[data.name];
+    // A wrapper over the installed switchback's own data is served as the
+    // installed switchback, from the definition setData took, as an
+    // unwrapped read is.
+    if (current != null &&
+        current._switchback &&
+        identical(current.data, data)) {
+      return ExperimentVariables()
+        ..data = data
+        ..variables = experiment.variables
+        .._ruleKey = current._ruleKey
+        .._rulesOwner = current
+        .._rules = current._rules
+        .._holdouts = current._holdouts
+        .._grid = current._grid
+        .._switchbackSources = current._switchbackSources
+        .._switchbackServable = current._switchbackServable
+        .._switchbackGeneration = current._switchbackGeneration;
+    }
     // The grid, rule key and schedule follow what the served data says now.
     // They are rebuilt only when one of their inputs changed, so a warm read
     // through an override builds nothing.
     final _ServedSwitchback? held = _servedSwitchbacks[data.name];
-    final ExperimentVariables? current = _sdkIndex[data.name];
     final int? installedGeneration = current != null && current._switchback
         ? current._switchbackGeneration
         : null;
@@ -1793,9 +1817,11 @@ class Context {
       built._switchbackServable = _switchbackScheduleServable(built);
       // A definition with the installed switchback's identity is that
       // switchback, and shares its grid and slots. Any other keeps one
-      // generation per name while its identity holds, so equal definitions,
-      // however often rebuilt, share their slots and a changed one starts
-      // afresh, as a refresh to it would.
+      // generation per name while its identity and the installed definition
+      // hold, so equal definitions, however often rebuilt, share their slots;
+      // a changed one, or one read across an install, starts afresh, as a
+      // unit experiment an override serves is exposed again after a refresh
+      // in 2.x.
       final ExperimentVariables? installed = _sdkIndex[data.name];
       if (installed != null && _sameSwitchbackIdentity(installed, built)) {
         built
@@ -1803,6 +1829,7 @@ class Context {
           .._switchbackSources = installed._switchbackSources
           .._switchbackGeneration = installed._switchbackGeneration;
       } else if (held != null &&
+          held.installedGeneration == installedGeneration &&
           _sameSwitchbackIdentity(held.definition, built)) {
         built
           .._grid = held.definition._grid
@@ -2844,6 +2871,8 @@ class ExperimentVariables {
   // use. setData installs new entries, so neither outlives its rules.
   String _ruleKey = "";
   List? _rules;
+  // The definition whose parsed rules this one shares, when it wraps it.
+  ExperimentVariables? _rulesOwner;
   List<ContextHoldout>? _holdouts;
   bool get _switchback => _grid != null;
   // switchbackClusters in declared order: each linked unit type with its
@@ -2944,6 +2973,10 @@ class _ServedSwitchback {
   final int? periodMs;
   final String? designType;
   final String? rules;
+  // Equal rule strings already compared, so a definition decoded again for
+  // each lookup compares by identity once each of them has been seen.
+  final List<String?> _equalRules = List<String?>.filled(4, null);
+  int _equalRulesNext = 0;
   final int variantCount;
   final int seedHi;
   final int seedLo;
@@ -2971,9 +3004,24 @@ class _ServedSwitchback {
     }
     // An app may edit a held map or list in place, so their contents are
     // compared against the copies taken when this was derived.
-    return (identical(dataRules, rules) || dataRules == rules) &&
-        _sameClusters(dataClusters) &&
-        _sameValues(dataValues);
+    if (!_sameClusters(dataClusters) || !_sameValues(dataValues)) {
+      return false;
+    }
+    if (identical(dataRules, rules)) {
+      return true;
+    }
+    for (final String? seen in _equalRules) {
+      if (identical(dataRules, seen)) {
+        return true;
+      }
+    }
+    ContextCounters.servedRuleComparisons++;
+    if (dataRules != rules) {
+      return false;
+    }
+    _equalRules[_equalRulesNext] = dataRules;
+    _equalRulesNext = (_equalRulesNext + 1) % _equalRules.length;
+    return true;
   }
 
   bool _sameClusters(final Map<String, String?>? data) {
