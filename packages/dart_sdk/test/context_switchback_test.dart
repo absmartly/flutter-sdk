@@ -1696,6 +1696,35 @@ void main() {
     expect(ContextCounters.ruleParses, 0);
   });
 
+  // An installed unit experiment's Experiment edited in place to a
+  // switchback is still served as the unit experiment setData took, wrapped
+  // or not.
+  for (final wrapped in [false, true]) {
+    test(
+        'an in-place edit making an installed unit experiment a switchback '
+        '(${wrapped ? 'wrapped' : 'unwrapped'})', () async {
+      late _InjectingContext context;
+      await h.create(dataOf([asUnit(sb(2, hour))]),
+          subclass: (clock, config, data, provider, publisher, logger) =>
+              context = _InjectingContext(
+                  clock, config, data, provider, publisher, logger, null)
+                ..wrapInstalled = wrapped);
+      h.clock.now = anchor + 2 * hour + 1000;
+      final int before = context.getTreatment('exp_sb');
+      final edited = context.index_['exp_sb']!.data;
+      final grid = sb(2, hour);
+      edited
+        ..randomizationType = grid.randomizationType
+        ..switchbackClusters = grid.switchbackClusters
+        ..switchbackStartAt = grid.switchbackStartAt
+        ..switchbackPeriodMs = grid.switchbackPeriodMs
+        ..switchbackDesignType = grid.switchbackDesignType;
+      h.clock.now += 7;
+      expect(context.getTreatment('exp_sb'), before);
+      expect(await h.publishExposures(context), hasLength(1));
+    });
+  }
+
   // SDK-built definitions are never checked for a missing grid, on the 2.x
   // unit check nor on the switchback path.
   test('SDK-built definitions skip the customer switchback check', () async {
@@ -1711,6 +1740,16 @@ void main() {
     context.wrapInstalled = true;
     context.getTreatment('exp_sb');
     expect(ContextCounters.customDefinitionChecks, 1);
+
+    // With a switchback installed, SDK-built definitions are still not
+    // checked on the switchback path.
+    context.wrapInstalled = false;
+    context.setData(
+        dataOf([asUnit(sb(2, hour)), switchback(2, 'exp_other', 2, hour)]));
+    context.getTreatment('exp_sb');
+    ContextCounters.reset();
+    context.getTreatment('exp_sb');
+    expect(ContextCounters.customDefinitionChecks, 0);
   });
 
   // A hidden switchback whose lookup regrids it exposes its fallback once per

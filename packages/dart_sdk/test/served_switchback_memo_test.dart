@@ -27,7 +27,7 @@ class Pub implements ContextPublisher {
     return Completer<void>()..complete();
   }
 
-  List<Exposure> get exposures => [for (final e in events) ...?e.exposures];
+  List<Exposure> get exposures => [for (final e in events) ...e.exposures];
 }
 
 class NoProvider implements ContextDataProvider {
@@ -127,7 +127,7 @@ void main() {
   test('a served switchback decoded per lookup builds nothing on warm reads',
       () async {
     final h = await make();
-    final c = h.c, pub = h.pub, clock = h.clock;
+    final c = h.c, clock = h.clock;
     final rules = '{"rules":[{"type":"assign","variant":1,"environments":[],'
         '"conditions":{"eq":[{"var":"never"},{"value":"${'x' * 1024}"}]}}]}';
     c.serve = () => decode(sb(rules: rules));
@@ -149,7 +149,7 @@ void main() {
     final variants = <int>{};
     for (final seed in [1, 2, 3, 4, 5, 6, 7, 8, 9]) {
       final h = await make();
-      final c = h.c, pub = h.pub, clock = h.clock;
+      final c = h.c, clock = h.clock;
       final e = decode(sb(rules: splitRule));
       c.serve = () => e;
       c.getTreatment('exp_sb');
@@ -165,7 +165,7 @@ void main() {
   // M10: adding a variant to the served definition is seen at once.
   test('a served switchback follows an edit of its variants', () async {
     final h = await make();
-    final c = h.c, pub = h.pub, clock = h.clock;
+    final c = h.c, clock = h.clock;
     final e = decode(sb(rules: splitRule3));
     c.serve = () => e;
     c.getTreatment('exp_sb');
@@ -203,7 +203,7 @@ void main() {
 
   test('a served switchback follows an edit of its unitType', () async {
     final h = await make();
-    final c = h.c, pub = h.pub, clock = h.clock;
+    final c = h.c, clock = h.clock;
     final e = decode(sb());
     c.serve = () => e;
     c.getTreatment('exp_sb');
@@ -219,7 +219,7 @@ void main() {
   test('a served switchback follows an in-place reorder of its clusters',
       () async {
     final h = await make();
-    final c = h.c, pub = h.pub, clock = h.clock;
+    final c = h.c, clock = h.clock;
     final e = decode(sb());
     e.switchbackClusters = <String, String?>{
       'store_id': 'store_key',

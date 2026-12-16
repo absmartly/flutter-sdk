@@ -1769,19 +1769,19 @@ class Context {
   // served with the installed definition's grid, or with one built for that
   // Experiment once, so the wrapper serves what the definition serves.
   ExperimentVariables? _withGrid(final ExperimentVariables? experiment) {
-    if (experiment == null ||
-        experiment._grid != null ||
-        !_isCustomSwitchback(experiment)) {
+    if (experiment == null || experiment._grid != null || experiment._built) {
       return experiment;
     }
+    ContextCounters.customDefinitionChecks++;
     final Experiment data = experiment.data;
     final ExperimentVariables? current = _sdkIndex[data.name];
-    // A wrapper over the installed switchback's own data is served as the
-    // installed switchback, from the definition setData took, as an
-    // unwrapped read is.
-    if (current != null &&
-        current._switchback &&
-        identical(current.data, data)) {
+    // A wrapper over an installed definition's own data is served as that
+    // definition, from what setData took, as an unwrapped read is, whatever
+    // was edited in place since.
+    if (current != null && identical(current.data, data)) {
+      if (!current._switchback) {
+        return experiment;
+      }
       return ExperimentVariables()
         ..data = data
         ..variables = experiment.variables
@@ -1793,6 +1793,9 @@ class Context {
         .._switchbackSources = current._switchbackSources
         .._switchbackServable = current._switchbackServable
         .._switchbackGeneration = current._switchbackGeneration;
+    }
+    if (data.randomizationType != _randomizationSwitchback) {
+      return experiment;
     }
     // The grid, rule key and schedule follow what the served data says now.
     // They are rebuilt only when one of their inputs changed, so a warm read
@@ -1847,6 +1850,7 @@ class Context {
       ..data = data
       ..variables = experiment.variables
       .._ruleKey = definition._ruleKey
+      .._rulesOwner = definition
       .._grid = definition._grid
       .._switchbackSources = definition._switchbackSources
       .._switchbackServable = definition._switchbackServable
@@ -3010,9 +3014,11 @@ class _ServedSwitchback {
     if (identical(dataRules, rules)) {
       return true;
     }
-    for (final String? seen in _equalRules) {
-      if (identical(dataRules, seen)) {
-        return true;
+    if (dataRules != null) {
+      for (final String? seen in _equalRules) {
+        if (identical(dataRules, seen)) {
+          return true;
+        }
       }
     }
     ContextCounters.servedRuleComparisons++;
