@@ -4,7 +4,6 @@ on:
   push:
     branches: [ main, master, develop ]
   pull_request:
-    # feat/** covers PRs stacked on a feature branch.
     branches: [ main, master, develop, 'feat/**' ]
 
 jobs:
@@ -139,6 +138,7 @@ jobs:
           test/switchback_model_test.dart
           test/foreign_context_extensions_test.dart
           test/foreign_assignment_test.dart
+          test/served_switchback_review_test.dart
         working-directory: packages/dart_sdk
 
   test_min_sdk:

@@ -1223,6 +1223,22 @@ class Context {
             a.unitType == b.unitType);
   }
 
+  // A unit experiment's identity: what a cached unit assignment is validated
+  // against (see experimentMatches).
+  static bool _sameUnitIdentity(final ExperimentVariables? previous,
+      final ExperimentVariables installed) {
+    if (previous == null || previous._switchback) {
+      return false;
+    }
+    final Experiment a = previous.data;
+    final Experiment b = installed.data;
+    return a.id == b.id &&
+        a.unitType == b.unitType &&
+        a.iteration == b.iteration &&
+        a.fullOnVariant == b.fullOnVariant &&
+        const ListEquality().equals(a.trafficSplit, b.trafficSplit);
+  }
+
   // An epoch is stale once the installed definition is absent, not
   // switchback, or carries a different generation. Every identity transition,
   // including an intermediate unit or removed state that was never looked up,
@@ -1444,7 +1460,7 @@ class Context {
     // empty list so they are not parsed again until the next refresh. A
     // definition an override wraps shares its source's cache.
     final ExperimentVariables owner = entry._rulesOwner ?? entry;
-    final List rules = entry._rules = owner._rules ??= _parseRules(experiment);
+    final List rules = owner._rules ??= _parseRules(experiment);
     ContextCounters.ruleEvaluations++;
     final RuleAction? action =
         audienceMatcher_.evaluateParsedRules(rules, _environmentName, attrs);
@@ -1800,9 +1816,7 @@ class Context {
     // They are rebuilt only when one of their inputs changed, so a warm read
     // through an override builds nothing.
     final _ServedSwitchback? held = _servedSwitchbacks[data.name];
-    final int? installedGeneration = current != null && current._switchback
-        ? current._switchbackGeneration
-        : null;
+    final int? installedGeneration = current?._switchbackGeneration;
     final _ServedSwitchback served;
     if (held != null &&
         held.installedGeneration == installedGeneration &&
@@ -1815,7 +1829,8 @@ class Context {
         ..data = data
         .._ruleKey = _ruleKey(data)
         .._grid = grid
-        .._switchbackSources = SwitchbackServing.sources(grid.clusters);
+        .._switchbackSources =
+            SwitchbackServing.sources(data.switchbackClusters);
       built._switchbackServable = _switchbackScheduleServable(built);
       // A definition with the installed switchback's identity is that
       // switchback, and shares its grid and slots. Any other keeps one
@@ -1840,8 +1855,8 @@ class Context {
       } else {
         built._switchbackGeneration = ++_switchbackGenerationCounter;
       }
-      served =
-          _ServedSwitchback(built, data, _environmentName, installedGeneration);
+      served = _ServedSwitchback(
+          built, grid, data, _environmentName, installedGeneration);
       _servedSwitchbacks[data.name] = served;
     }
     final ExperimentVariables definition = served.definition;
@@ -1941,21 +1956,33 @@ class Context {
     // A lookup may return (or hide) the switchback definition it read before
     // an install it made. While that generation's slots are still held, its
     // slot serves the read, as a unit slot does, without being written.
-    final bool readsReplacedEpoch =
-        !canUseCache && installed != null && installed._switchback;
-    Assignment? cached =
-        canUseCache || readsReplacedEpoch ? assignmentCache_[cacheKey] : null;
-    // A filtered fallback belongs to the switchback generation it was read
-    // under; a replaced or reinstalled grid exposes its fallback afresh.
-    if (filtered &&
-        cached != null &&
-        _filteredGenerations[cached] != installed!._switchbackGeneration) {
-      assignmentCache_.remove(cacheKey);
-      cached = null;
+    // The key may hold the replacing generation's slot instead, which this
+    // read neither uses nor removes.
+    Assignment? cached;
+    if (canUseCache) {
+      cached = assignmentCache_[cacheKey];
+      // A filtered fallback belongs to the switchback generation it was read
+      // under; a replaced or reinstalled grid exposes its fallback afresh.
+      if (filtered &&
+          cached != null &&
+          _filteredGenerations[cached] != installed!._switchbackGeneration) {
+        assignmentCache_.remove(cacheKey);
+        cached = null;
+      }
+    } else if (installed != null && installed._switchback) {
+      final Assignment? held = assignmentCache_[cacheKey];
+      final int generation = installed._switchbackGeneration;
+      if (held != null &&
+          (filtered
+              ? _filteredGenerations[held] == generation
+              : _switchbackEpochs[experimentName]?.generation == generation)) {
+        cached = held;
+      }
     }
     if (cached != null && !identical(cached, rejected)) {
       if (_isAssignmentCurrent(cached, custom, override, experiment)) {
         cached._resolvedAt = now ?? 0;
+        _serveVariables(cached, experiment);
         return cached;
       }
     }
@@ -2129,6 +2156,7 @@ class Context {
             isInstalledEpoch() &&
             identical(assignmentCache_[cacheKey], newer)) {
           newer._resolvedAt = now!;
+          _serveVariables(newer, experiment);
           return newer;
         }
         if (newer.exposed ||
@@ -2153,6 +2181,27 @@ class Context {
     }
 
     return assignment;
+  }
+
+  // A switchback slot is shared by the installed definition and its wrappers,
+  // so a read takes its variables from the lookup it answers, as a cold read
+  // does. A unit slot keeps those it was resolved with, as in 2.x.
+  @pragma('vm:prefer-inline')
+  static void _serveVariables(
+      final Assignment assignment, final ExperimentVariables? experiment) {
+    if (experiment == null || !experiment._switchback) {
+      return;
+    }
+    final List<Map<String, dynamic>?> variables = experiment.variables;
+    final int variant = assignment.variant;
+    if (assignment._hasVariables &&
+        variant >= 0 &&
+        variant < variables.length) {
+      final Map<String, dynamic>? served = variables[variant];
+      if (!identical(served, assignment.variables)) {
+        assignment.variables = served ?? {};
+      }
+    }
   }
 
   // Validate a unit experiment's cached slot without comparing grids.
@@ -2445,7 +2494,7 @@ class Context {
           final _SwitchbackGrid grid = _SwitchbackGrid(experiment);
           experimentVariables._grid = grid;
           experimentVariables._switchbackSources =
-              SwitchbackServing.sources(grid.clusters);
+              SwitchbackServing.sources(experiment.switchbackClusters);
           experimentVariables._switchbackServable =
               _switchbackScheduleServable(experimentVariables);
         } else if (holdoutsById.isNotEmpty) {
@@ -2501,15 +2550,16 @@ class Context {
 
       // A switchback keeps its previous generation only while its identity is
       // unchanged; otherwise it gets a fresh one, which drops its cached slots
-      // lazily on its next resolution.
+      // lazily on its next resolution. A unit experiment keeps its previous
+      // one while its assignments stay valid, so a switchback an override
+      // serves under that name is exposed again once it is replaced.
       for (final ExperimentVariables installed in index.values) {
-        if (installed._switchback) {
-          final ExperimentVariables? previous = _sdkIndex[installed.data.name];
-          installed._switchbackGeneration =
-              _sameSwitchbackIdentity(previous, installed)
-                  ? previous!._switchbackGeneration
-                  : ++_switchbackGenerationCounter;
-        }
+        final ExperimentVariables? previous = _sdkIndex[installed.data.name];
+        installed._switchbackGeneration = (installed._switchback
+                ? _sameSwitchbackIdentity(previous, installed)
+                : _sameUnitIdentity(previous, installed))
+            ? previous!._switchbackGeneration
+            : ++_switchbackGenerationCounter;
       }
 
       index_ = _sdkIndex = index;
@@ -2884,8 +2934,8 @@ class ExperimentVariables {
   List<SwitchbackSource>? _switchbackSources;
   _SwitchbackGrid? _grid;
   bool _switchbackServable = false;
-  // Carried over from the previous install while the switchback identity is
-  // unchanged, otherwise a fresh value.
+  // Carried over from the previous install while the switchback (or unit
+  // experiment) identity is unchanged, otherwise a fresh value.
   int _switchbackGeneration = 0;
   // Built by setData, not by an override.
   bool _built = false;
@@ -2900,7 +2950,7 @@ class _SwitchbackGrid {
       : id = experiment.id,
         iteration = experiment.iteration,
         unitType = experiment.unitType,
-        clusters = _copyClusters(experiment.switchbackClusters),
+        clusterEntries = _copyClusters(experiment.switchbackClusters),
         clusterValues = _copyValues(experiment.switchbackClusterValues),
         startAt = experiment.switchbackStartAt,
         periodMs = experiment.switchbackPeriodMs,
@@ -2909,7 +2959,8 @@ class _SwitchbackGrid {
   final int id;
   final int iteration;
   final String? unitType;
-  final Map<String, String?>? clusters;
+  // The cluster map in payload order: key, path, key, path, ...
+  final List<String?>? clusterEntries;
   final List<String>? clusterValues;
   final int? startAt;
   final int? periodMs;
@@ -2917,15 +2968,40 @@ class _SwitchbackGrid {
 
   bool sameAs(final _SwitchbackGrid other) =>
       identical(this, other) ||
-      (Experiment.switchbackClustersEqual(clusters, other.clusters) &&
+      (const ListEquality().equals(clusterEntries, other.clusterEntries) &&
           const ListEquality().equals(clusterValues, other.clusterValues) &&
           startAt == other.startAt &&
           periodMs == other.periodMs &&
           designType == other.designType);
 
-  static Map<String, String?>? _copyClusters(
-          final Map<String, String?>? value) =>
-      value == null ? null : Map.unmodifiable(value);
+  static List<String?>? _copyClusters(final Map<String, String?>? value) =>
+      value == null
+          ? null
+          : List.unmodifiable([
+              for (final MapEntry<String, String?> entry in value.entries) ...[
+                entry.key,
+                entry.value
+              ]
+            ]);
+
+  // Whether [clusters] holds this grid's cluster map, in the same order.
+  bool hasClusters(final Map<String, String?>? clusters) {
+    final List<String?>? entries = clusterEntries;
+    if (clusters == null || entries == null) {
+      return clusters == null && entries == null;
+    }
+    if (clusters.length * 2 != entries.length) {
+      return false;
+    }
+    int i = 0;
+    for (final String key in clusters.keys) {
+      if (key != entries[i] || clusters[key] != entries[i + 1]) {
+        return false;
+      }
+      i += 2;
+    }
+    return true;
+  }
 
   static List<String>? _copyValues(final List<String>? value) =>
       value == null ? null : List.unmodifiable(value);
@@ -2938,43 +3014,23 @@ class _SwitchbackGrid {
 // A switchback an override served, with the inputs its grid, rule key and
 // schedule were derived from, so an unchanged definition reuses them.
 class _ServedSwitchback {
-  _ServedSwitchback(this.definition, final Experiment data, this.environment,
-      this.installedGeneration)
-      : id = data.id,
-        iteration = data.iteration,
-        unitType = data.unitType,
-        clusterEntries = data.switchbackClusters == null
-            ? null
-            : [
-                for (final MapEntry<String, String?> entry in data
-                    .switchbackClusters!.entries) ...[entry.key, entry.value]
-              ],
-        clusterValues = data.switchbackClusterValues == null
-            ? null
-            : List.of(data.switchbackClusterValues!),
-        startAt = data.switchbackStartAt,
-        periodMs = data.switchbackPeriodMs,
-        designType = data.switchbackDesignType,
-        rules = data.assignmentRules,
+  _ServedSwitchback(this.definition, this.inputs, final Experiment data,
+      this.environment, this.installedGeneration)
+      : rules = data.assignmentRules,
         variantCount = data.variants.length,
         seedHi = data.seedHi,
         seedLo = data.seedLo,
         splitLength = data.split.length;
 
   final ExperimentVariables definition;
+  // The grid built from the served data, compared with what it says now. The
+  // definition may serve the installed switchback's grid instead, to share
+  // its slots.
+  final _SwitchbackGrid inputs;
   final String? environment;
-  // The installed switchback's generation when this was derived; another
+  // The installed definition's generation when this was derived; another
   // install may change which grid this definition shares.
   final int? installedGeneration;
-  final int id;
-  final int iteration;
-  final String? unitType;
-  // The cluster map in payload order: key, path, key, path, ...
-  final List<String?>? clusterEntries;
-  final List<String>? clusterValues;
-  final int? startAt;
-  final int? periodMs;
-  final String? designType;
   final String? rules;
   // Equal rule strings already compared, so a definition decoded again for
   // each lookup compares by identity once each of them has been seen.
@@ -2986,9 +3042,10 @@ class _ServedSwitchback {
   final int splitLength;
 
   bool matches(final Experiment data, final String? environment) {
-    if (data.id != id ||
-        data.iteration != iteration ||
-        data.unitType != unitType ||
+    final _SwitchbackGrid grid = this.inputs;
+    if (data.id != grid.id ||
+        data.iteration != grid.iteration ||
+        data.unitType != grid.unitType ||
         data.variants.length != variantCount ||
         data.seedHi != seedHi ||
         data.seedLo != seedLo ||
@@ -3000,14 +3057,15 @@ class _ServedSwitchback {
     final Map<String, String?>? dataClusters = inputs.clusters;
     final List<String>? dataValues = inputs.clusterValues;
     final String? dataRules = inputs.rules;
-    if (inputs.startAt != startAt ||
-        inputs.periodMs != periodMs ||
-        inputs.designType != designType) {
+    if (inputs.startAt != grid.startAt ||
+        inputs.periodMs != grid.periodMs ||
+        inputs.designType != grid.designType) {
       return false;
     }
     // An app may edit a held map or list in place, so their contents are
-    // compared against the copies taken when this was derived.
-    if (!_sameClusters(dataClusters) || !_sameValues(dataValues)) {
+    // compared against the grid's copies.
+    if (!grid.hasClusters(dataClusters) ||
+        !_sameValues(dataValues, grid.clusterValues)) {
       return false;
     }
     if (identical(dataRules, rules)) {
@@ -3029,26 +3087,11 @@ class _ServedSwitchback {
     return true;
   }
 
-  bool _sameClusters(final Map<String, String?>? data) {
-    final List<String?>? entries = clusterEntries;
-    if (data == null || entries == null) {
-      return data == null && entries == null;
+  static bool _sameValues(
+      final List<String>? data, final List<String>? values) {
+    if (identical(data, values)) {
+      return true;
     }
-    if (data.length * 2 != entries.length) {
-      return false;
-    }
-    int i = 0;
-    for (final String key in data.keys) {
-      if (key != entries[i] || data[key] != entries[i + 1]) {
-        return false;
-      }
-      i += 2;
-    }
-    return true;
-  }
-
-  bool _sameValues(final List<String>? data) {
-    final List<String>? values = clusterValues;
     if (data == null || values == null) {
       return data == null && values == null;
     }

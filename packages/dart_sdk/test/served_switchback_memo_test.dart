@@ -11,6 +11,8 @@ import 'dart:convert';
 import 'package:absmartly_dart/absmartly_dart.dart';
 import 'package:absmartly_dart/src/audience_matcher.dart';
 import 'package:absmartly_dart/src/internal/context_counters.dart';
+import 'package:absmartly_dart/src/internal/hashing/hashing.dart';
+import 'package:absmartly_dart/src/internal/variant_assigner.dart';
 import 'package:absmartly_dart/src/java/time/clock.dart';
 import 'package:test/test.dart';
 
@@ -123,12 +125,12 @@ Future<H> make() async {
 // A split rule over the serving unit: its variant depends on the seed and on
 // the variant count.
 const String splitRule =
-    '{"rules":[{"type":"split","split":[0.5,0.5],"environments":[],"conditions":{"value":true}}]}';
+    '{"rules":[{"type":"split","percentages":"50/50","environments":[],"conditions":{"value":true}}]}';
 const String splitRule3 =
-    '{"rules":[{"type":"split","split":[0.34,0.33,0.33],"environments":[],"conditions":{"value":true}}]}';
+    '{"rules":[{"type":"split","percentages":"34/33/33","environments":[],"conditions":{"value":true}}]}';
 
 void main() {
-  // M16: rules equal but not identical (a per-lookup JSON decode) reuse the memo.
+  // Rules equal but not identical (a per-lookup JSON decode) reuse the memo.
   test('a served switchback decoded per lookup builds nothing on warm reads',
       () async {
     final h = await make();
@@ -146,13 +148,14 @@ void main() {
     expect(ContextCounters.ruleKeyBuilds, 0);
   });
 
-  // M09: a seed edit of the served definition re-resolves its split rule, as a
-  // refresh changing the seed would.
+  // A seed edit of the served definition re-resolves its split rule, whose
+  // arm is drawn over the serving unit with the edited seed.
   test('a served switchback follows an edit of its seed (split rule)',
       () async {
-    final served = decode(sb(rules: splitRule));
-    final variants = <int>{};
-    for (final seed in [1, 2, 3, 4, 5, 6, 7, 8, 9]) {
+    final VariantAssigner assigner =
+        VariantAssigner(Hashing.hashUnitValue('u1'));
+    final arms = <int>{};
+    for (final seed in [-5, 1, 2, 3, 4, 5, 6, 7, 8, 9]) {
       final h = await make();
       final c = h.c, clock = h.clock;
       final e = decode(sb(rules: splitRule));
@@ -160,14 +163,17 @@ void main() {
       c.getTreatment('exp_sb');
       e.seedHi = seed;
       clock.now += 7;
-      ContextCounters.reset();
-      variants.add(c.getTreatment('exp_sb'));
-      expect(ContextCounters.servedGridBuilds, 1, reason: 'seed $seed');
+      final int expected = assigner.assign([0.5, 0.5], seed, -7);
+      arms.add(expected);
+      expect(c.getTreatment('exp_sb'), expected, reason: 'seed $seed');
+      await c.publish();
+      expect(h.pub.exposures.last.variant, expected, reason: 'seed $seed');
+      expect(h.pub.exposures.every((x) => x.ruleOverride), isTrue);
     }
-    expect(served.seedHi, -5);
+    expect(arms, {0, 1});
   });
 
-  // M10: adding a variant to the served definition is seen at once.
+  // Adding a variant to the served definition is seen at once.
   test('a served switchback follows an edit of its variants', () async {
     final h = await make();
     final c = h.c, clock = h.clock;
@@ -192,7 +198,7 @@ void main() {
     expect(ContextCounters.servedGridBuilds, 1);
   });
 
-  // M11: an id edit starts a new switchback (new exposure under the new id).
+  // An id edit starts a new switchback (new exposure under the new id).
   test('a served switchback follows an edit of its id', () async {
     final h = await make();
     final c = h.c, pub = h.pub, clock = h.clock;
@@ -219,31 +225,43 @@ void main() {
     expect(ContextCounters.servedGridBuilds, 1);
   });
 
-  // M23: reordering the cluster map in place changes which linked unit keys
+  // Reordering the cluster map in place changes which linked unit keys
   // the cluster.
-  test('a served switchback follows an in-place reorder of its clusters',
-      () async {
-    final h = await make();
-    final c = h.c, clock = h.clock;
-    final e = decode(sb());
-    e.switchbackClusters = <String, String?>{
-      'store_id': 'store_key',
-      'device_id': 'city'
-    };
-    c.serve = () => e;
-    c.getTreatment('exp_sb');
-    final m = e.switchbackClusters!;
-    final entries = m.entries.toList().reversed.toList();
-    m
-      ..clear()
-      ..addEntries(entries);
-    ContextCounters.reset();
-    clock.now += 7;
-    c.getTreatment('exp_sb');
-    expect(ContextCounters.servedGridBuilds, 1);
-  });
+  for (final paths in [
+    ['store_key', 'city'],
+    ['store_key', 'store_key'],
+  ]) {
+    test(
+        'a served switchback follows an in-place reorder of its clusters '
+        '(${paths.join(', ')})', () async {
+      final h = await make();
+      final c = h.c, clock = h.clock;
+      final e = decode(sb());
+      e.switchbackClusters = <String, String?>{
+        'store_id': paths[0],
+        'device_id': paths[1]
+      };
+      c.serve = () => e;
+      c.getTreatment('exp_sb');
+      final m = e.switchbackClusters!;
+      final entries = m.entries.toList().reversed.toList();
+      m
+        ..clear()
+        ..addEntries(entries);
+      ContextCounters.reset();
+      clock.now += 7;
+      c.getTreatment('exp_sb');
+      expect(ContextCounters.servedGridBuilds, 1);
+      if (paths[0] == paths[1]) {
+        // Both units read the same cluster; the first linked one serves it.
+        await c.publish();
+        expect([for (final x in h.pub.exposures) x.unit],
+            ['store_id', 'device_id']);
+      }
+    });
+  }
 
-  // M14: a served (not installed) switchback whose rules change to ones that
+  // A served (not installed) switchback whose rules change to ones that
   // do not match keeps its period slot, so it is not exposed again.
   test('a non-identity edit of a served switchback keeps its exposed slot',
       () async {

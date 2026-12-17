@@ -917,7 +917,6 @@ void main() {
       expect(context.getTreatment('exp_test_ab'), variant);
       expect(context.lookups['exp_test_ab'], 1);
 
-      // A custom assignment makes the cached slot stale.
       context.hidden.clear();
       context.setCustomAssignment('exp_test_ab', 0);
       context.hideAfterFirstLookup = 'exp_test_ab';
@@ -5598,9 +5597,7 @@ class _CountingIndex extends MapBase<String, ExperimentVariables> {
 
   Map<String, ExperimentVariables> backing;
   int lookups = 0;
-  // Answers with a new ExperimentVariables over the same definition.
   bool copies = false;
-  // Runs once, after the first lookup has read its answer.
   void Function(String)? onLookup;
 
   @override

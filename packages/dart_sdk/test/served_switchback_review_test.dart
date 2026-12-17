@@ -121,9 +121,9 @@ Future<H> make() async {
 // A split rule over the serving unit: its variant depends on the seed and on
 // the variant count.
 const String splitRule =
-    '{"rules":[{"type":"split","split":[0.5,0.5],"environments":[],"conditions":{"value":true}}]}';
+    '{"rules":[{"type":"split","percentages":"50/50","environments":[],"conditions":{"value":true}}]}';
 const String splitRule3 =
-    '{"rules":[{"type":"split","split":[0.34,0.33,0.33],"environments":[],"conditions":{"value":true}}]}';
+    '{"rules":[{"type":"split","percentages":"34/33/33","environments":[],"conditions":{"value":true}}]}';
 
 const String always1 =
     '{"rules":[{"type":"assign","variant":1,"environments":[],"conditions":{"value":true}}]}';
@@ -197,6 +197,41 @@ void main() {
     });
   }
 
+  // A served switchback with the installed one's grid shares it; the memo
+  // still compares the served inputs, so warm reads build nothing.
+  test('a served copy with another unit type builds once', () async {
+    final h = await make();
+    h.c.setData(ContextData.fromMap({
+      'experiments': [sb()]
+    }));
+    final e = decode(sb()..['unitType'] = 'device_id');
+    h.c.serve = () => e;
+    h.c.getTreatment('exp_sb');
+    ContextCounters.reset();
+    for (int i = 0; i < 5; ++i) {
+      h.clock.now += 7;
+      h.c.getTreatment('exp_sb');
+    }
+    expect(ContextCounters.servedGridBuilds, 0);
+    await h.c.publish();
+    expect(h.pub.exposures, hasLength(1));
+  });
+
+  // An in-place edit of the start moves the served schedule at once.
+  test('a served switchback follows an edit of its start', () async {
+    final h = await make();
+    final e = decode(sb());
+    h.c.serve = () => e;
+    h.c.getTreatment('exp_sb');
+    e.switchbackStartAt = anchor + 3 * hour;
+    h.clock.now += 7;
+    ContextCounters.reset();
+    expect(h.c.getTreatment('exp_sb'), 0);
+    expect(ContextCounters.servedGridBuilds, 1);
+    await h.c.publish();
+    expect(h.pub.exposures, hasLength(1));
+  });
+
   // A switchback an override serves parses its rules once, however often
   // revalidated.
   test('an injected switchback parses its rules once', () async {
@@ -214,8 +249,8 @@ void main() {
     expect(ContextCounters.ruleParses, 0);
   });
 
-  // F1: removing the served rules (assignmentRules -> null) must stop the
-  // rule win at once, as a refresh removing installed rules does (0c202ef did).
+  // Removing the served rules stops the rule win at once, as a refresh
+  // removing installed rules does.
   for (final how in ['decode', 'inPlace']) {
     test('removing served rules ($how) stops the rule win', () async {
       final h = await make();
@@ -235,7 +270,6 @@ void main() {
     });
   }
 
-  // K2: ring keeps up to four equal copies by identity (N13 ring size).
   test('four alternating equal served copies compare by identity', () async {
     final h = await make();
     final rules = '{"rules":[{"type":"assign","variant":1,"environments":[],'
@@ -254,8 +288,7 @@ void main() {
     expect(ContextCounters.servedRuleComparisons, 0);
   });
 
-  // K3: an edit of the cluster map is seen even when the rules string is the
-  // identical one (N14 order: clusters/values before the rules identity).
+  // The cluster map is compared before the rules identity.
   test('a cluster edit with identical rules rebuilds', () async {
     final h = await make();
     final e = decode(sb(rules: always1));
@@ -270,8 +303,6 @@ void main() {
     expect(ContextCounters.servedGridBuilds, 1);
   });
 
-  // K4 (N06): alternating wrapped and unwrapped reads of the installed
-  // switchback share its slots: one exposure.
   test('alternating wrapped/unwrapped reads expose once', () async {
     final clock = MClock(anchor + 2 * hour + 1000);
     final cfg = ContextConfig.create()..setPublishDelay(-1);
@@ -294,8 +325,6 @@ void main() {
     expect(pub.exposures, hasLength(1));
   });
 
-  // K5 (N10): a wrapper over the installed data with its own variables
-  // serves those variables.
   test('a wrapper serves its own variables', () async {
     final clock = MClock(anchor + 2 * hour + 1000);
     final cfg = ContextConfig.create()..setPublishDelay(-1);

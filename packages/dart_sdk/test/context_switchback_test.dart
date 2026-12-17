@@ -2036,7 +2036,7 @@ void main() {
         '"assigned":true,"eligible":true,"overridden":false,"fullOn":false,"custom":false,'
         '"audienceMismatch":false,"ruleOverride":false}'
         '],"goals":[],'
-        // The cluster attribute is published timestamped, as before: the
+        // The cluster attribute is published timestamped: the
         // Collector re-resolves the cluster at exposedAt from it.
         '"attributes":[{"name":"$clusterPath","value":"$clusterKey","setAt":$anchor}]}');
     expect(expected2Arms[0], isNot(expected2Arms[1]));
@@ -3710,6 +3710,237 @@ void main() {
     expect(resolution.applies, isTrue);
     expect(resolution.unitType, unitType);
   });
+
+  // Q8: a filtered fallback is kept once per continuous filtered state, as
+  // Java's not-found path keys it by the bare name: crossing a period
+  // boundary while filtered exposes nothing new.
+  test('a filtered fallback is exposed once across a period boundary',
+      () async {
+    late _HookingContext context;
+    await h.create(dataOf([sb(2, hour)]),
+        subclass: (clock, config, data, provider, publisher, logger) =>
+            context = _HookingContext(
+                clock, config, data, provider, publisher, logger,
+                peekAfterSuper: 'getAssignment'));
+    context.hideExperiment = true;
+    h.clock.now = anchor + hour + 10;
+    expect(context.getTreatment('exp_sb'), 0);
+    h.clock.now = anchor + 2 * hour + 10;
+    expect(context.getTreatment('exp_sb'), 0);
+    h.clock.now = anchor + 3 * hour + 10;
+    expect(context.getTreatment('exp_sb'), 0);
+    final exposures = await h.publishExposures(context);
+    expect(exposures, hasLength(1));
+    expect(exposures.single.variant, 0);
+  });
+
+  // A lookup that installs another grid and reads it before returning the
+  // definition it looked up first is read under that definition: it neither
+  // takes the other grid's slot, its cluster, nor its fallback.
+  test('a superseded lookup is served by the definition it returns', () async {
+    late _ScriptedContext context;
+    final a = sb(2, hour)..fullOnVariant = 1;
+    final b = sb(2, hour)..switchbackClusters = {unitType: 'no_such_path'};
+    await h.create(dataOf([a]),
+        subclass: (clock, config, data, provider, publisher, logger) =>
+            context = _ScriptedContext(
+                clock, config, data, provider, publisher, logger));
+    h.clock.now = anchor + 10;
+    context.lookup = (name, lookUp) {
+      context.lookup = null;
+      final ExperimentVariables? before = lookUp();
+      context.setData(dataOf([b]));
+      expect(context.peekTreatment(name), 0);
+      return before;
+    };
+    expect(context.getTreatment('exp_sb'), 1);
+    expect(await h.publishExposures(context),
+        [exposure(1, 'exp_sb', 1, anchor + 10, fullOn: true)]);
+  });
+
+  test('a superseded hidden lookup keeps the new grid\'s fallback', () async {
+    late _ScriptedContext context;
+    await h.create(dataOf([sb(2, hour)]),
+        subclass: (clock, config, data, provider, publisher, logger) =>
+            context = _ScriptedContext(
+                clock, config, data, provider, publisher, logger));
+    h.clock.now = anchor + 10;
+    context.lookup = (name, lookUp) {
+      context.lookup = (_, __) => null;
+      context.setData(dataOf([sb(2, 2 * hour)]));
+      expect(context.getTreatment(name), 0);
+      return null;
+    };
+    expect(context.peekTreatment('exp_sb'), 0);
+    expect(await h.publishExposures(context), hasLength(1));
+    expect(context.getTreatment('exp_sb'), 0);
+    expect(await h.publishExposures(context), isEmpty);
+  });
+
+  // A superseded hidden read exposes its own grid's fallback, not the one a
+  // nested read exposed under the replacing grid; later reads under that grid
+  // expose nothing.
+  test('a superseded hidden read exposes its own fallback', () async {
+    late _ScriptedContext context;
+    await h.create(dataOf([sb(2, hour)]),
+        subclass: (clock, config, data, provider, publisher, logger) =>
+            context = _ScriptedContext(
+                clock, config, data, provider, publisher, logger));
+    h.clock.now = anchor + 10;
+    context.lookup = (name, lookUp) {
+      context.lookup = (_, __) => null;
+      context.setData(dataOf([sb(2, 2 * hour)]));
+      expect(context.getTreatment(name), 0);
+      return null;
+    };
+    expect(context.getTreatment('exp_sb'), 0);
+    expect(await h.publishExposures(context), hasLength(2));
+    expect(context.getTreatment('exp_sb'), 0);
+    expect(await h.publishExposures(context), isEmpty);
+  });
+
+  // A slot a read nested in the lookup filled serves the outer read with the
+  // variables of the outer lookup.
+  test('a slot a nested read filled serves the outer lookup\'s variables',
+      () async {
+    late _ScriptedContext context;
+    await h.create(dataOf([sb(2, hour)..fullOnVariant = 1]),
+        subclass: (clock, config, data, provider, publisher, logger) =>
+            context = _ScriptedContext(
+                clock, config, data, provider, publisher, logger));
+    h.clock.now = anchor + 10;
+    context.lookup = (name, lookUp) {
+      context.lookup = null;
+      expect(context.getVariableValue('sb.arm', -1), 1);
+      final ExperimentVariables installed = lookUp()!;
+      return ExperimentVariables()
+        ..data = installed.data
+        ..variables = [
+          {'sb.arm': 10},
+          {'sb.arm': 11}
+        ];
+    };
+    expect(context.getVariableValue('sb.arm', -1), 11);
+    expect(await h.publishExposures(context), hasLength(1));
+  });
+
+  // A slot a read nested in the resolution filled serves the outer read with
+  // the variables of the outer lookup.
+  test('a slot a nested resolution filled serves the outer lookup\'s variables',
+      () async {
+    late _ScriptedContext context;
+    await h.create(dataOf([sb(2, hour)]),
+        subclass: (clock, config, data, provider, publisher, logger) =>
+            context = _ScriptedContext(
+                clock, config, data, provider, publisher, logger));
+    h.clock.now = anchor + 10;
+    final int arm = expected2Arms[0];
+    ExperimentVariables? wrapped(
+        String name, ExperimentVariables? Function() lookUp) {
+      final ExperimentVariables installed = lookUp()!;
+      return ExperimentVariables()
+        ..data = installed.data
+        ..variables = [
+          {'sb.arm': 10},
+          {'sb.arm': 11}
+        ];
+    }
+
+    context.lookup = wrapped;
+    context.onUnitHash = () {
+      context.lookup = null;
+      expect(context.getVariableValue('sb.arm', -1), arm);
+      context.lookup = wrapped;
+    };
+    expect(context.getVariableValue('sb.arm', -1), 10 + arm);
+    expect(await h.publishExposures(context), hasLength(1));
+  });
+
+  // A unit experiment an override serves in place of an installed switchback
+  // keeps the variables it was resolved with, as a unit slot does in 2.x.
+  test('a unit served over an installed switchback keeps its variables',
+      () async {
+    late _ScriptedContext context;
+    await h.create(dataOf([sb(2, hour)]),
+        subclass: (clock, config, data, provider, publisher, logger) =>
+            context = _ScriptedContext(
+                clock, config, data, provider, publisher, logger));
+    final unit = asUnit(sb(2, hour))..fullOnVariant = 1;
+    int arm = 10;
+    context.lookup = (name, lookUp) => ExperimentVariables()
+      ..data = unit
+      ..variables = [
+        {'sb.arm': arm},
+        {'sb.arm': arm + 1}
+      ];
+    h.clock.now = anchor + 10;
+    expect(context.getVariableValue('sb.arm', -1), 11);
+    arm = 20;
+    h.clock.now = anchor + 20;
+    expect(context.getVariableValue('sb.arm', -1), 11);
+    expect(await h.publishExposures(context), hasLength(1));
+  });
+
+  // A wrapper's variables serve the read it answers, warm or cold, before or
+  // after an unwrapped read, without exposing the period again.
+  for (final order in ['installed first', 'wrapper first']) {
+    test('a warm slot serves the variables of the lookup ($order)', () async {
+      late _ScriptedContext context;
+      await h.create(dataOf([sb(2, hour)..fullOnVariant = 1]),
+          subclass: (clock, config, data, provider, publisher, logger) =>
+              context = _ScriptedContext(
+                  clock, config, data, provider, publisher, logger));
+      ExperimentVariables? wrapped(
+          String name, ExperimentVariables? Function() lookUp) {
+        final ExperimentVariables? installed = lookUp();
+        return installed == null
+            ? null
+            : (ExperimentVariables()
+              ..data = installed.data
+              ..variables = [
+                {'sb.arm': 10},
+                {'sb.arm': 11}
+              ]);
+      }
+
+      h.clock.now = anchor + 10;
+      final bool wrapperFirst = order == 'wrapper first';
+      context.lookup = wrapperFirst ? wrapped : null;
+      expect(context.getVariableValue('sb.arm', -1), wrapperFirst ? 11 : 1);
+      context.lookup = wrapperFirst ? null : wrapped;
+      h.clock.now = anchor + 20;
+      expect(context.getVariableValue('sb.arm', -1), wrapperFirst ? 1 : 11);
+      expect(context.peekVariableValue('sb.arm', -1), wrapperFirst ? 1 : 11);
+      context.lookup = wrapperFirst ? wrapped : null;
+      expect(context.getVariableValue('sb.arm', -1), wrapperFirst ? 11 : 1);
+      expect(await h.publishExposures(context), hasLength(1));
+    });
+  }
+
+  // An install that replaces the installed unit experiment of a served
+  // switchback's name exposes the served switchback again, once.
+  test('a served switchback is exposed again when the installed unit changes',
+      () async {
+    final served = sb(2, hour)..fullOnVariant = 1;
+    late _InjectingContext context;
+    await h.create(dataOf([asUnit(sb(2, hour))..id = 7]),
+        subclass: (clock, config, data, provider, publisher, logger) =>
+            context = _InjectingContext(
+                clock, config, data, provider, publisher, logger, served));
+    h.clock.now = anchor + 10;
+    expect(context.getTreatment('exp_sb'), 1);
+    expect(await h.publishExposures(context), hasLength(1));
+    await h.refreshTo(context, [asUnit(sb(2, hour))..id = 7]);
+    h.clock.now = anchor + 20;
+    expect(context.getTreatment('exp_sb'), 1);
+    expect(await h.publishExposures(context), isEmpty);
+    await h.refreshTo(context, [asUnit(sb(2, hour))..id = 8]);
+    h.clock.now = anchor + 30;
+    expect(context.getTreatment('exp_sb'), 1);
+    expect(context.getTreatment('exp_sb'), 1);
+    expect(await h.publishExposures(context),
+        [exposure(1, 'exp_sb', 1, anchor + 30, fullOn: true)]);
+  });
 }
 
 // Reads its own experiment through the SDK twice and returns the first or
@@ -3800,6 +4031,49 @@ class _WrappingContext extends Context {
               ? Experiment.fromMap(experiment.data.toMap())
               : experiment.data
           ..variables = experiment.variables);
+  }
+}
+
+// Answers getExperiment with [lookup] when set, given the name and the
+// SDK's own lookup.
+class _ScriptedContext extends Context {
+  _ScriptedContext(
+      Clock clock,
+      ContextConfig config,
+      ContextData data,
+      ContextDataProvider provider,
+      ContextPublisher publisher,
+      ContextEventLogger logger)
+      : super(
+            clock,
+            config,
+            Completer<ContextData>()..complete(data),
+            provider,
+            publisher,
+            DefaultVariableParser(),
+            AudienceMatcher(DefaultAudienceDeserializer()),
+            logger);
+
+  ExperimentVariables? Function(
+      String name, ExperimentVariables? Function() lookUp)? lookup;
+
+  // Runs once, from the next getUnitHash.
+  void Function()? onUnitHash;
+
+  @override
+  Uint8List getUnitHash(String unitType, Object unitUID) {
+    final hook = onUnitHash;
+    onUnitHash = null;
+    hook?.call();
+    return super.getUnitHash(unitType, unitUID);
+  }
+
+  @override
+  ExperimentVariables? getExperiment(String experimentName) {
+    final script = lookup;
+    return script == null
+        ? super.getExperiment(experimentName)
+        : script(experimentName, () => super.getExperiment(experimentName));
   }
 }
 
