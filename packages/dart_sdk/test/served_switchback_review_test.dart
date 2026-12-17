@@ -232,6 +232,20 @@ void main() {
     expect(h.pub.exposures, hasLength(1));
   });
 
+  // An in-place edit of the design re-derives the served schedule: an
+  // unknown design serves no draw.
+  test('a served switchback follows an edit of its design', () async {
+    final h = await make();
+    final e = decode(sb());
+    h.c.serve = () => e;
+    h.c.getTreatment('exp_sb');
+    e.switchbackDesignType = 'unknown_design';
+    h.clock.now += 7;
+    ContextCounters.reset();
+    h.c.getTreatment('exp_sb');
+    expect(ContextCounters.servedGridBuilds, 1);
+  });
+
   // A switchback an override serves parses its rules once, however often
   // revalidated.
   test('an injected switchback parses its rules once', () async {
@@ -317,12 +331,14 @@ void main() {
         }));
     c.setAttribute('store_key', 'store-42');
     await c.waitUntilReady();
+    ContextCounters.reset();
     for (int i = 0; i < 6; ++i) {
       clock.now += 3;
       c.getTreatment('exp_sb');
     }
     await c.publish();
     expect(pub.exposures, hasLength(1));
+    expect(ContextCounters.slotViews, 0);
   });
 
   test('a wrapper serves its own variables', () async {

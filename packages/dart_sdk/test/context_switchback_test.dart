@@ -3881,6 +3881,391 @@ void main() {
     expect(await h.publishExposures(context), hasLength(1));
   });
 
+  // The variables a wrapper served are those its read returns and pairs,
+  // even when an exposure hook reads the slot unwrapped meanwhile, and an
+  // Assignment already returned keeps its own.
+  for (final api in ['getVariableValue', 'exposedTreatmentWithVariables']) {
+    test(
+        'a hook reading the slot unwrapped leaves a wrapper its variables '
+        '($api)', () async {
+      late _ScriptedContext context;
+      await h.create(dataOf([sb(2, hour)..fullOnVariant = 1]),
+          subclass: (clock, config, data, provider, publisher, logger) =>
+              context = _ScriptedContext(
+                  clock, config, data, provider, publisher, logger));
+      bool wrap = true;
+      context.lookup = (name, lookUp) {
+        final ExperimentVariables? installed = lookUp();
+        return installed == null || !wrap
+            ? installed
+            : (ExperimentVariables()
+              ..data = installed.data
+              ..variables = [
+                {'sb.arm': 10},
+                {'sb.arm': 11}
+              ]);
+      };
+      h.capture.onExposure = (ctx, exposure) {
+        wrap = false;
+        expect(ctx.peekVariableValue('sb.arm', -1), 1);
+        expect(ctx.peekTreatment('exp_sb'), 1);
+        wrap = true;
+      };
+      h.clock.now = anchor + 10;
+      if (api == 'getVariableValue') {
+        expect(context.getVariableValue('sb.arm', -1), 11);
+      } else {
+        final pair = exposedTreatmentWithVariables(context, 'exp_sb');
+        expect(pair.key, 1);
+        expect(pair.value['sb.arm'], 11);
+      }
+      h.capture.onExposure = null;
+      expect(await h.publishExposures(context), hasLength(1));
+    });
+  }
+
+  test('an Assignment already returned keeps its variables', () async {
+    late _ScriptedContext context;
+    await h.create(dataOf([sb(2, hour)..fullOnVariant = 1]),
+        subclass: (clock, config, data, provider, publisher, logger) =>
+            context = _ScriptedContext(
+                clock, config, data, provider, publisher, logger));
+    h.clock.now = anchor + 10;
+    final Assignment held = context.getAssignment('exp_sb');
+    final Map<String, dynamic> before = held.variables;
+    context.lookup = (name, lookUp) {
+      final ExperimentVariables installed = lookUp()!;
+      return ExperimentVariables()
+        ..data = installed.data
+        ..variables = [
+          {'sb.arm': 10},
+          {'sb.arm': 11}
+        ];
+    };
+    expect(context.getAssignment('exp_sb').variables['sb.arm'], 11);
+    expect(held.variables, same(before));
+    expect(context.getTreatment('exp_sb'), 1);
+    context.lookup = null;
+    expect(context.getTreatment('exp_sb'), 1);
+    expect(await h.publishExposures(context), hasLength(1));
+  });
+
+  // A lookup that installs a changed definition of a served switchback's
+  // name exposes the served switchback again once, then nothing more.
+  for (final install in ['iteration', 'period', 'unit id', 'equal unit']) {
+    test('a served switchback over a reentrant $install install', () async {
+      final bool unit = install.contains('unit');
+      Experiment installedOf() => unit
+          ? (asUnit(sb(2, hour))..id = install == 'unit id' ? 8 : 7)
+          : (sb(2, hour)
+            ..iteration = install == 'iteration' ? 2 : 1
+            ..switchbackPeriodMs = install == 'period' ? 3 * hour : hour);
+      final Experiment served = sb(2, 2 * hour)..fullOnVariant = 1;
+      late _ScriptedContext context;
+      await h.create(
+          dataOf([unit ? (asUnit(sb(2, hour))..id = 7) : sb(2, hour)]),
+          subclass: (clock, config, data, provider, publisher, logger) =>
+              context = _ScriptedContext(
+                  clock, config, data, provider, publisher, logger));
+      ContextData? reentrant;
+      context.lookup = (name, lookUp) {
+        lookUp();
+        final ContextData? data = reentrant;
+        reentrant = null;
+        if (data != null) {
+          context.setData(data);
+        }
+        return ExperimentVariables()
+          ..data = Experiment.fromMap(served.toMap())
+          ..variables = [
+            {'sb.arm': 0},
+            {'sb.arm': 1}
+          ];
+      };
+      h.clock.now = anchor + 10;
+      expect(context.getTreatment('exp_sb'), 1);
+      expect(await h.publishExposures(context), hasLength(1));
+      reentrant = dataOf([installedOf()]);
+      for (int i = 0; i < 3; ++i) {
+        h.clock.now += 5;
+        expect(context.getTreatment('exp_sb'), 1);
+      }
+      expect(await h.publishExposures(context),
+          hasLength(install == 'equal unit' ? 0 : 1));
+    });
+  }
+
+  // Any change of the identity of the same-name unit experiment exposes a
+  // served switchback again; a seed or audience change does not, as for
+  // the unit experiment's own assignments.
+  for (final change in [
+    'iteration',
+    'unitType',
+    'fullOn',
+    'traffic',
+    'seed',
+    'audience',
+    'switchback to unit'
+  ]) {
+    test('a served switchback after an installed $change change', () async {
+      final Experiment served = sb(2, 2 * hour)..fullOnVariant = 1;
+      late _InjectingContext context;
+      await h.create(
+          dataOf([
+            change == 'switchback to unit'
+                ? sb(2, hour)
+                : (asUnit(sb(2, hour))..id = 7)
+          ]),
+          subclass: (clock, config, data, provider, publisher, logger) =>
+              context = _InjectingContext(
+                  clock, config, data, provider, publisher, logger, served));
+      h.clock.now = anchor + 10;
+      context.getTreatment('exp_sb');
+      expect(await h.publishExposures(context), hasLength(1));
+      final Experiment next = asUnit(sb(2, hour))..id = 7;
+      switch (change) {
+        case 'iteration':
+          next.iteration = 2;
+          break;
+        case 'unitType':
+          next.unitType = 'device_id';
+          break;
+        case 'fullOn':
+          next.fullOnVariant = 1;
+          break;
+        case 'traffic':
+          next.trafficSplit = [0.5, 0.5];
+          break;
+        case 'seed':
+          next.seedHi = 99;
+          break;
+        case 'audience':
+          next.audience = '{"filter":[{"value":true}]}';
+          break;
+        case 'switchback to unit':
+          next.id = 1;
+          break;
+      }
+      await h.refreshTo(context, [next]);
+      h.clock.now = anchor + 20;
+      context.getTreatment('exp_sb');
+      context.getTreatment('exp_sb');
+      expect(await h.publishExposures(context),
+          hasLength(['seed', 'audience'].contains(change) ? 0 : 1));
+    });
+  }
+
+  // A wrapper's read of a warm slot exposes what the slot would: its rule
+  // override, its serving unit and cluster-read instant, nothing for a
+  // pre-start slot. The view is built once while the wrapper's variables
+  // stay the same, and follows the slot's exposure.
+  // The same variables on every lookup, as an override holding them would.
+  final List<Map<String, dynamic>?> ownVariables = [
+    {'sb.arm': 10},
+    {'sb.arm': 11}
+  ];
+  ExperimentVariables? withOwnVariables(
+      String name, ExperimentVariables? Function() lookUp) {
+    final ExperimentVariables? installed = lookUp();
+    return installed == null
+        ? null
+        : (ExperimentVariables()
+          ..data = installed.data
+          ..variables = ownVariables);
+  }
+
+  test('a wrapper read of a warm rule-override slot', () async {
+    late _ScriptedContext context;
+    await h.create(
+        dataOf([
+          sb(2, hour)
+            ..assignmentRules = '{"rules":[{"type":"assign","variant":1,'
+                '"environments":[],"conditions":{"value":true}}]}'
+        ]),
+        subclass: (clock, config, data, provider, publisher, logger) =>
+            context = _ScriptedContext(
+                clock, config, data, provider, publisher, logger));
+    h.clock.now = anchor + 10;
+    expect(context.peekTreatment('exp_sb'), 1);
+    context.lookup = withOwnVariables;
+    expect(context.getVariableValue('sb.arm', -1), 11);
+    expect(await h.publishExposures(context), [
+      exposure(1, 'exp_sb', 1, anchor + 10, assigned: false, ruleOverride: true)
+    ]);
+  });
+
+  test('a wrapper read of a warm pre-start slot exposes nothing', () async {
+    late _ScriptedContext context;
+    await h.create(dataOf([sb(2, hour)]),
+        subclass: (clock, config, data, provider, publisher, logger) =>
+            context = _ScriptedContext(
+                clock, config, data, provider, publisher, logger));
+    h.clock.now = anchor - 10;
+    expect(context.peekTreatment('exp_sb'), 0);
+    context.lookup = withOwnVariables;
+    expect(context.getVariableValue('sb.arm', -1), 10);
+    expect(context.getTreatment('exp_sb'), 0);
+    expect(context.getPendingCount(), 0);
+  });
+
+  test('a wrapper read of a warm slot keeps its cluster-read instant',
+      () async {
+    late _ScriptedContext context;
+    await h.create(
+        dataOf([
+          sb(2, hour)
+            ..switchbackClusters = {unitType: 'city'}
+            ..switchbackClusterValues = ['Faro']
+        ]),
+        clusterAttribute: false,
+        subclass: (clock, config, data, provider, publisher, logger) =>
+            context = _ScriptedContext(
+                clock, config, data, provider, publisher, logger));
+    h.clock.now = anchor + 10;
+    context.setAttribute('city', 'Faro');
+    final int variant = context.peekTreatment('exp_sb');
+    h.clock.now = anchor + 20;
+    context.setAttribute('city', 'Lisboa');
+    context.lookup = withOwnVariables;
+    expect(context.getVariableValue('sb.arm', -1), 10 + variant);
+    expect(await h.publishExposures(context),
+        [exposure(1, 'exp_sb', variant, anchor + 10)]);
+  });
+
+  test('a wrapper with the same variables reuses its view of the slot',
+      () async {
+    late _ScriptedContext context;
+    await h.create(dataOf([sb(2, hour)..fullOnVariant = 1]),
+        subclass: (clock, config, data, provider, publisher, logger) =>
+            context = _ScriptedContext(
+                clock, config, data, provider, publisher, logger));
+    final List<Map<String, dynamic>?> own = [
+      {'sb.arm': 10},
+      {'sb.arm': 11}
+    ];
+    h.clock.now = anchor + 10;
+    expect(context.getTreatment('exp_sb'), 1);
+    context.lookup = (name, lookUp) => ExperimentVariables()
+      ..data = lookUp()!.data
+      ..variables = own;
+    ContextCounters.reset();
+    expect(context.getAssignment('exp_sb').exposed, isTrue);
+    for (int i = 0; i < 3; ++i) {
+      h.clock.now += 5;
+      expect(context.getVariableValue('sb.arm', -1), 11);
+      expect(context.getAssignment('exp_sb').exposed, isTrue);
+    }
+    expect(ContextCounters.slotViews, 1);
+    expect(await h.publishExposures(context), hasLength(1));
+  });
+
+  // A view read before its slot is exposed follows the slot: a later read
+  // through it sees the exposure and stamps its own read instant.
+  test('a held view follows its slot\'s exposure and read instant', () async {
+    late _ScriptedContext context;
+    await h.create(dataOf([sb(2, hour)..fullOnVariant = 1]),
+        subclass: (clock, config, data, provider, publisher, logger) =>
+            context = _ScriptedContext(
+                clock, config, data, provider, publisher, logger));
+    h.clock.now = anchor + 10;
+    expect(context.peekTreatment('exp_sb'), 1);
+    context.lookup = withOwnVariables;
+    expect(context.peekVariableValue('sb.arm', -1), 11);
+    h.clock.now = anchor + 20;
+    expect(context.getVariableValue('sb.arm', -1), 11);
+    expect(await h.publishExposures(context),
+        [exposure(1, 'exp_sb', 1, anchor + 20, fullOn: true)]);
+    context.lookup = null;
+    expect(context.peekTreatment('exp_sb'), 1);
+    context.lookup = withOwnVariables;
+    expect(context.getAssignment('exp_sb').exposed, isTrue);
+  });
+
+  // A held view is refreshed from its slot each time it serves a read: the
+  // read's own instant, and the slot's exposure since.
+  test('a held view is refreshed from its slot', () async {
+    late _ScriptedContext context;
+    await h.create(dataOf([sb(2, hour)..fullOnVariant = 1]),
+        subclass: (clock, config, data, provider, publisher, logger) =>
+            context = _ScriptedContext(
+                clock, config, data, provider, publisher, logger));
+    h.clock.now = anchor + 10;
+    expect(context.peekTreatment('exp_sb'), 1);
+    context.lookup = withOwnVariables;
+    expect(context.peekTreatment('exp_sb'), 1);
+    h.clock.now = anchor + 20;
+    expect(context.getTreatment('exp_sb'), 1);
+    expect(await h.publishExposures(context),
+        [exposure(1, 'exp_sb', 1, anchor + 20, fullOn: true)]);
+  });
+
+  test('a held view sees its slot exposed by an unwrapped read', () async {
+    late _ScriptedContext context;
+    await h.create(dataOf([sb(2, hour)..fullOnVariant = 1]),
+        subclass: (clock, config, data, provider, publisher, logger) =>
+            context = _ScriptedContext(
+                clock, config, data, provider, publisher, logger));
+    h.clock.now = anchor + 10;
+    expect(context.peekTreatment('exp_sb'), 1);
+    context.lookup = withOwnVariables;
+    expect(context.getAssignment('exp_sb').exposed, isFalse);
+    context.lookup = null;
+    expect(context.getTreatment('exp_sb'), 1);
+    context.lookup = withOwnVariables;
+    expect(context.getAssignment('exp_sb').exposed, isTrue);
+  });
+
+  // A read that exposes its view after an override exposed the slot itself
+  // exposes nothing more.
+  test('a view does not expose a slot exposed since it was returned', () async {
+    late _ScriptedContext context;
+    await h.create(dataOf([sb(2, hour)..fullOnVariant = 1]),
+        subclass: (clock, config, data, provider, publisher, logger) =>
+            context = _ScriptedContext(
+                clock, config, data, provider, publisher, logger));
+    h.clock.now = anchor + 10;
+    expect(context.peekTreatment('exp_sb'), 1);
+    context.lookup = withOwnVariables;
+    context.afterAssignment = (name) {
+      context.lookup = null;
+      expect(context.getTreatment(name), 1);
+      context.lookup = withOwnVariables;
+    };
+    expect(context.getTreatment('exp_sb'), 1);
+    expect(await h.publishExposures(context), hasLength(1));
+  });
+
+  // An overridden arm beyond the variants serves no variables, warm or cold,
+  // whatever the wrapper's variables list holds.
+  test('a wrapper read of an out-of-range override serves no variables',
+      () async {
+    late _ScriptedContext context;
+    await h.create(dataOf([sb(2, hour)]),
+        subclass: (clock, config, data, provider, publisher, logger) =>
+            context = _ScriptedContext(
+                clock, config, data, provider, publisher, logger));
+    context.setOverride('exp_sb', 2);
+    ExperimentVariables? threeVariables(
+        String name, ExperimentVariables? Function() lookUp) {
+      final ExperimentVariables installed = lookUp()!;
+      return ExperimentVariables()
+        ..data = installed.data
+        ..variables = [
+          {'sb.arm': 10},
+          {'sb.arm': 11},
+          {'sb.arm': 12}
+        ];
+    }
+
+    h.clock.now = anchor + 10;
+    context.lookup = threeVariables;
+    expect(context.getAssignment('exp_sb').variables, isEmpty);
+    context.lookup = null;
+    expect(context.getTreatment('exp_sb'), 2);
+    context.lookup = threeVariables;
+    expect(context.getAssignment('exp_sb').variables, isEmpty);
+  });
+
   // A wrapper's variables serve the read it answers, warm or cold, before or
   // after an unwrapped read, without exposing the period again.
   for (final order in ['installed first', 'wrapper first']) {
@@ -4059,6 +4444,17 @@ class _ScriptedContext extends Context {
 
   // Runs once, from the next getUnitHash.
   void Function()? onUnitHash;
+  // Runs once, after the next getAssignment's super call.
+  void Function(String name)? afterAssignment;
+
+  @override
+  Assignment getAssignment(String experimentName) {
+    final Assignment assignment = super.getAssignment(experimentName);
+    final hook = afterAssignment;
+    afterAssignment = null;
+    hook?.call(experimentName);
+    return assignment;
+  }
 
   @override
   Uint8List getUnitHash(String unitType, Object unitUID) {

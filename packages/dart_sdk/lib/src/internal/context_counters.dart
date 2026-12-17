@@ -44,6 +44,8 @@ class ContextCounters {
   static int servedRuleComparisons = 0;
 
   static int ruleParses = 0;
+  // Views of a cached switchback slot built for a read with other variables.
+  static int slotViews = 0;
 
   static void reset() {
     attributesMapBuilds = 0;
@@ -67,5 +69,6 @@ class ContextCounters {
     servedGridBuilds = 0;
     servedRuleComparisons = 0;
     ruleParses = 0;
+    slotViews = 0;
   }
 }

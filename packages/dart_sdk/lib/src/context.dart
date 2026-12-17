@@ -514,6 +514,13 @@ class Context {
   void _queueExposure(final Assignment assignment, final int resolvedAt) {
     if (!assignment.exposed) {
       assignment.exposed = true;
+      if (assignment is _SlotView) {
+        final _SdkAssignment slot = assignment.slot;
+        if (slot.exposed) {
+          return;
+        }
+        slot.exposed = true;
+      }
       // A switchback the Collector records nothing for publishes nothing.
       if (assignment._switchbackSilent) {
         return;
@@ -1749,11 +1756,16 @@ class Context {
       // up before, as 2.x read the returned one, unless it returned the
       // installed switchback (possibly wrapped or copied): then its slots,
       // including any exposure the override already queued, serve the read.
+      // A switchback served with a grid of its own was derived under the
+      // data installed now, so it is read under that too, unless it is a
+      // copy of the definition installed before.
       final ExperimentVariables? installed = experiment != null &&
               experiment._switchback &&
               identical(experiment._grid, current?._grid)
           ? current
-          : beforeIndex[experimentName];
+          : reinstalled
+              ? _installedFor(experiment, current, beforeIndex[experimentName])
+              : beforeIndex[experimentName];
       Assignment? rejected;
       if ((experiment == null || !experiment._switchback) &&
           installed?._switchback != true) {
@@ -1779,6 +1791,21 @@ class Context {
       --sdkCallDepth;
     }
   }
+
+  // The definition a lookup that installed data is read under: the current
+  // one for a switchback served with a grid derived under that data, the one
+  // installed before for anything else, copies of it included. Rare, so kept
+  // out of getAssignment.
+  @pragma('vm:never-inline')
+  static ExperimentVariables? _installedFor(
+          final ExperimentVariables? experiment,
+          final ExperimentVariables? current,
+          final ExperimentVariables? before) =>
+      experiment != null &&
+              experiment._switchback &&
+              !_sameSwitchbackIdentity(before, experiment)
+          ? current
+          : before;
 
   // An override may answer with its own ExperimentVariables over the data
   // setData installed; 2.x read only its public fields. A switchback is
@@ -1982,8 +2009,7 @@ class Context {
     if (cached != null && !identical(cached, rejected)) {
       if (_isAssignmentCurrent(cached, custom, override, experiment)) {
         cached._resolvedAt = now ?? 0;
-        _serveVariables(cached, experiment);
-        return cached;
+        return _servedBy(cached, experiment);
       }
     }
     // cache miss or out-dated
@@ -2156,8 +2182,7 @@ class Context {
             isInstalledEpoch() &&
             identical(assignmentCache_[cacheKey], newer)) {
           newer._resolvedAt = now!;
-          _serveVariables(newer, experiment);
-          return newer;
+          return _servedBy(newer, experiment);
         }
         if (newer.exposed ||
             !isInstalledEpoch() ||
@@ -2183,25 +2208,67 @@ class Context {
     return assignment;
   }
 
-  // A switchback slot is shared by the installed definition and its wrappers,
-  // so a read takes its variables from the lookup it answers, as a cold read
-  // does. A unit slot keeps those it was resolved with, as in 2.x.
+  // A switchback slot is shared by the installed definition and the wrappers
+  // an override answers with, which may carry variables of their own. A read
+  // whose lookup has other variables than those the slot was resolved with
+  // gets a view of the slot with them, as a cold read would; the slot, and
+  // any Assignment already returned, keep theirs. The view shares the slot's
+  // exposure. A unit slot keeps its variables, as in 2.x.
   @pragma('vm:prefer-inline')
-  static void _serveVariables(
-      final Assignment assignment, final ExperimentVariables? experiment) {
-    if (experiment == null || !experiment._switchback) {
-      return;
+  static Assignment _servedBy(
+      final Assignment slot, final ExperimentVariables? experiment) {
+    if (experiment == null ||
+        !experiment._switchback ||
+        slot is! _SdkAssignment ||
+        !slot._hasVariables) {
+      return slot;
     }
     final List<Map<String, dynamic>?> variables = experiment.variables;
-    final int variant = assignment.variant;
-    if (assignment._hasVariables &&
-        variant >= 0 &&
-        variant < variables.length) {
-      final Map<String, dynamic>? served = variables[variant];
-      if (!identical(served, assignment.variables)) {
-        assignment.variables = served ?? {};
-      }
+    final int variant = slot.variant;
+    final Map<String, dynamic>? served =
+        variant < variables.length ? variables[variant] : null;
+    if (identical(served, slot.variables) ||
+        (served == null && slot.variables.isEmpty)) {
+      return slot;
     }
+    return _viewOf(slot, served);
+  }
+
+  // Only what reads and exposures use: a view is never cached or
+  // revalidated.
+  static _SlotView _viewOf(
+      final _SdkAssignment slot, final Map<String, dynamic>? served) {
+    final _SlotView? held = slot.view;
+    if (held != null && identical(held.served, served)) {
+      return held
+        ..exposed = slot.exposed
+        ..resolvedAt = slot.resolvedAt;
+    }
+    ContextCounters.slotViews++;
+    final _SlotView view = _SlotView(slot, served)
+      ..id = slot.id
+      ..iteration = slot.iteration
+      ..fullOnVariant = slot.fullOnVariant
+      ..name = slot.name
+      ..unitType = slot.unitType
+      ..trafficSplit = slot.trafficSplit
+      ..variant = slot.variant
+      ..assigned = slot.assigned
+      ..overridden = slot.overridden
+      ..eligible = slot.eligible
+      ..fullOn = slot.fullOn
+      ..custom = slot.custom
+      ..audienceMismatch = slot.audienceMismatch
+      .._ruleOverride = slot._ruleOverride
+      ..variables = served ?? {}
+      .._hasVariables = true
+      ..exposed = slot.exposed
+      ..grid = slot.grid
+      ..serving = slot.serving
+      ..silent = slot.silent
+      ..resolvedAt = slot.resolvedAt;
+    slot.view = view;
+    return view;
   }
 
   // Validate a unit experiment's cached slot without comparing grids.
@@ -3158,6 +3225,19 @@ class _SdkAssignment extends Assignment {
   // Order of resolution within the context, to tell a slot a nested read
   // made from one that predates the read.
   int resolution = 0;
+  // The last view of this slot with other variables (see _servedBy).
+  _SlotView? view;
+}
+
+// A cached switchback slot as a read with other variables sees it. Never
+// cached itself; exposing it exposes the slot. A switchback is never held
+// out, so only _queueExposure exposes one.
+class _SlotView extends _SdkAssignment {
+  _SlotView(this.slot, this.served);
+
+  final _SdkAssignment slot;
+  // The lookup's variables for the slot's variant, before defaulting.
+  final Map<String, dynamic>? served;
 }
 
 extension _SwitchbackAssignmentFields on Assignment {

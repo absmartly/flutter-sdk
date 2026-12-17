@@ -207,7 +207,9 @@ void main() {
     c.getTreatment('exp_sb');
     e.id = 2;
     clock.now += 7;
+    ContextCounters.reset();
     c.getTreatment('exp_sb');
+    expect(ContextCounters.servedGridBuilds, 1);
     await c.publish();
     expect([for (final x in pub.exposures) x.id], [1, 2]);
   });
