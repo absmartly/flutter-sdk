@@ -130,7 +130,6 @@ const String splitRule3 =
     '{"rules":[{"type":"split","percentages":"34/33/33","environments":[],"conditions":{"value":true}}]}';
 
 void main() {
-  // Rules equal but not identical (a per-lookup JSON decode) reuse the memo.
   test('a served switchback decoded per lookup builds nothing on warm reads',
       () async {
     final h = await make();
@@ -148,8 +147,6 @@ void main() {
     expect(ContextCounters.ruleKeyBuilds, 0);
   });
 
-  // A seed edit of the served definition re-resolves its split rule, whose
-  // arm is drawn over the serving unit with the edited seed.
   test('a served switchback follows an edit of its seed (split rule)',
       () async {
     final VariantAssigner assigner =
@@ -173,7 +170,6 @@ void main() {
     expect(arms, {0, 1});
   });
 
-  // Adding a variant to the served definition is seen at once.
   test('a served switchback follows an edit of its variants', () async {
     final h = await make();
     final c = h.c, clock = h.clock;
@@ -198,7 +194,6 @@ void main() {
     expect(ContextCounters.servedGridBuilds, 1);
   });
 
-  // An id edit starts a new switchback (new exposure under the new id).
   test('a served switchback follows an edit of its id', () async {
     final h = await make();
     final c = h.c, pub = h.pub, clock = h.clock;
@@ -227,8 +222,6 @@ void main() {
     expect(ContextCounters.servedGridBuilds, 1);
   });
 
-  // Reordering the cluster map in place changes which linked unit keys
-  // the cluster.
   for (final paths in [
     ['store_key', 'city'],
     ['store_key', 'store_key'],

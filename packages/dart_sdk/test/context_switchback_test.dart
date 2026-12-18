@@ -23,6 +23,7 @@ import 'package:absmartly_dart/src/http_client.dart';
 import 'package:absmartly_dart/src/java/time/clock.dart';
 import 'package:absmartly_dart/src/internal/context_counters.dart';
 import 'package:absmartly_dart/src/internal/hashing/hashing.dart';
+import 'package:absmartly_dart/src/internal/sdk_call_depth.dart';
 import 'package:absmartly_dart/src/internal/variant_assigner.dart';
 import 'package:absmartly_dart/src/json/context_data.dart';
 import 'package:absmartly_dart/src/json/context_holdout.dart';
@@ -1927,8 +1928,8 @@ void main() {
     });
   }
 
-  // A visible read that ends a stale epoch keeps the current generation's
-  // filtered fallback.
+  // A visible read that ends a stale epoch, and with it the filtered interval
+  // (Q8): the next hidden read exposes its fallback once more, then nothing.
   test('a stale epoch drop keeps the current filtered fallback', () async {
     late _HookingContext context;
     await h.create(dataOf([sb(2, hour)]),
@@ -1947,6 +1948,8 @@ void main() {
     context.getTreatment('exp_sb');
     await h.publishExposures(context);
     context.hideExperiment = true;
+    expect(context.getTreatment('exp_sb'), 0);
+    expect(await h.publishExposures(context), hasLength(1));
     expect(context.getTreatment('exp_sb'), 0);
     expect(await h.publishExposures(context), isEmpty);
   });
@@ -3079,6 +3082,45 @@ void main() {
     final treatment = exposedTreatmentWithVariables(hooked, 'exp_sb');
     expect(treatment.key, 1);
     expect(treatment.value, {'sb.arm': 1});
+  });
+
+  // The context's own dispatch runs an overridden logEvent or logError one
+  // level deeper than the read that triggered it, so a read the override
+  // makes before calling super is nested and never supplies the variables.
+  for (final type in [EventType.exposure, EventType.error]) {
+    test('an overridden logEvent before super runs nested ($type)', () async {
+      late _DepthContext context;
+      await h.create(dataOf([sb(2, hour)]),
+          subclass: (clock, config, data, provider, publisher, logger) =>
+              context = _DepthContext(
+                  clock, config, data, provider, publisher, logger));
+      h.clock.now = anchor + hour + 10;
+      context.watch = type;
+      if (type == EventType.exposure) {
+        context.getTreatment('exp_sb');
+      } else {
+        context.failNextRefresh = true;
+        await context.refresh().catchError((_) {});
+      }
+      expect(context.depths, isNotEmpty);
+      expect(context.depths.first, greaterThan(context.callerDepth + 1));
+    });
+  }
+
+  // refresh calls the data provider, and an overridden logError, one level
+  // deeper than its caller, so a read either makes is nested.
+  test('refresh calls the provider and logError nested', () async {
+    late _DepthContext context;
+    final _DepthProvider provider = _DepthProvider(h.dataProvider);
+    await h.create(dataOf([sb(2, hour)]),
+        subclass: (clock, config, data, _, publisher, logger) => context =
+            _DepthContext(clock, config, data, provider, publisher, logger));
+    h.dataProvider.next = dataOf([sb(2, hour)]);
+    await context.refresh();
+    expect(provider.depths, [context.callerDepth + 1]);
+    context.failNextRefresh = true;
+    await context.refresh().catchError((_) {});
+    expect(context.logErrorDepths, [context.callerDepth + 2]);
   });
 
   // The same, with the hook's read made from a getExperiment or getAssignment
@@ -4470,6 +4512,71 @@ class _ScriptedContext extends Context {
     return script == null
         ? super.getExperiment(experimentName)
         : script(experimentName, () => super.getExperiment(experimentName));
+  }
+}
+
+// Records the SDK call depth the provider's getContextData runs at.
+class _DepthProvider implements ContextDataProvider {
+  _DepthProvider(this.inner);
+
+  final ContextDataProvider inner;
+  final List<int> depths = [];
+
+  @override
+  Completer<ContextData> getContextData() {
+    depths.add(sdkCallDepth);
+    return inner.getContextData();
+  }
+}
+
+// Records the SDK call depth its overridden hooks run at.
+class _DepthContext extends Context {
+  _DepthContext(
+      Clock clock,
+      ContextConfig config,
+      ContextData data,
+      ContextDataProvider provider,
+      ContextPublisher publisher,
+      ContextEventLogger logger)
+      : super(
+            clock,
+            config,
+            Completer<ContextData>()..complete(data),
+            provider,
+            publisher,
+            DefaultVariableParser(),
+            AudienceMatcher(DefaultAudienceDeserializer()),
+            logger);
+
+  final int callerDepth = sdkCallDepth;
+  EventType? watch;
+  bool failNextRefresh = false;
+  final List<int> depths = [];
+  final List<int> setDataDepths = [];
+  final List<int> logErrorDepths = [];
+
+  @override
+  void logError(error) {
+    logErrorDepths.add(sdkCallDepth);
+    super.logError(error);
+  }
+
+  @override
+  void logEvent(EventType event, dynamic data) {
+    if (event == watch) {
+      depths.add(sdkCallDepth);
+    }
+    super.logEvent(event, data);
+  }
+
+  @override
+  void setData(ContextData data) {
+    if (failNextRefresh) {
+      failNextRefresh = false;
+      throw StateError('refresh failed');
+    }
+    setDataDepths.add(sdkCallDepth);
+    super.setData(data);
   }
 }
 

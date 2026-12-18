@@ -680,14 +680,7 @@ class Context {
     return pendingCount_;
   }
 
-  Future<void> refresh() {
-    ++sdkCallDepth;
-    try {
-      return _refresh();
-    } finally {
-      --sdkCallDepth;
-    }
-  }
+  Future<void> refresh() => inSdkCall(_refresh);
 
   Future<void> _refresh() async {
     checkNotClosed();
@@ -1140,7 +1133,7 @@ class Context {
       return SwitchbackServing.legacy(entry.data.unitType, units);
     }
     return SwitchbackServing.resolve(sources, entry._grid!.clusterValues, units,
-        (SwitchbackAttributePath path) => _readClusterPath(path, now)).at(now);
+        (SwitchbackAttributePath path) => _readClusterPath(path, now), now);
   }
 
   // The slot's serving resolution: reused when this slot already read it
@@ -1223,20 +1216,14 @@ class Context {
             a.unitType == b.unitType);
   }
 
-  // A unit experiment's identity: what a cached unit assignment is validated
-  // against (see experimentMatches).
+  // A unit experiment's identity, what a cached unit assignment is validated
+  // against (see experimentMatches), as each was installed: a provider may
+  // edit the same Experiment and install it again.
   static bool _sameUnitIdentity(final ExperimentVariables? previous,
       final ExperimentVariables installed) {
-    if (previous == null || previous._switchback) {
-      return false;
-    }
-    final Experiment a = previous.data;
-    final Experiment b = installed.data;
-    return a.id == b.id &&
-        a.unitType == b.unitType &&
-        a.iteration == b.iteration &&
-        a.fullOnVariant == b.fullOnVariant &&
-        const ListEquality().equals(a.trafficSplit, b.trafficSplit);
+    final List<Object?>? a = previous?._unitIdentity;
+    return a != null &&
+        const DeepCollectionEquality().equals(a, installed._unitIdentity);
   }
 
   // An epoch is stale once the installed definition is absent, not
@@ -1761,7 +1748,7 @@ class Context {
               : beforeIndex[experimentName];
       Assignment? rejected;
       // A unit experiment a lookup that installed data returned is checked
-      // as in 2.x, even over a switchback installed before.
+      // against its cached decision, even over a switchback installed before.
       if ((experiment == null || !experiment._switchback) &&
           (installed?._switchback != true ||
               (reinstalled && experiment != null))) {
@@ -1894,8 +1881,6 @@ class Context {
       .._switchbackGeneration = definition._switchbackGeneration;
   }
 
-  // Whether a definition an override built is a switchback, which the SDK
-  // gives a grid. The SDK's own definitions already carry theirs.
   bool _isCustomSwitchback(final ExperimentVariables experiment) {
     if (experiment._built) {
       return false;
@@ -1906,8 +1891,11 @@ class Context {
 
   late final _Guard _guard = _guardOf(this);
 
-  // Assignments the resolver has created so far.
   int _resolutions = 0;
+
+  // Whether a filtered fallback was ever resolved, so visible reads look for
+  // one to retire only then.
+  bool _hasFilteredSlots = false;
 
   // Per name, the definition last served for a switchback only an override
   // carried to a read, holding the generation its slots belong to.
@@ -1920,9 +1908,7 @@ class Context {
   String? _lookupFor;
   int _lookupDepth = 0;
 
-  // [experiment] is getAssignment's lookup, so a read consults getExperiment
-  // once. [now] is the clock reading a switchback resolves at; read here when
-  // null.
+  // [now] is read here when null.
   Assignment _getAssignment(
       final String experimentName,
       final ExperimentVariables? experiment,
@@ -1964,6 +1950,10 @@ class Context {
     final bool filtered = experiment == null && installed?._switchback == true;
     if (filtered) {
       cacheKey = '$experimentName$_switchbackKeySeparator$_filteredSlot';
+    } else if (experiment != null &&
+        experiment._switchback &&
+        _hasFilteredSlots) {
+      _endFilteredInterval(experimentName);
     }
     final bool canUseCache = isInstalledEpoch();
     if (canUseCache &&
@@ -2016,6 +2006,7 @@ class Context {
     assignment._resolvedAt = now ?? 0;
     if (filtered) {
       _filteredGenerations[assignment] = installed!._switchbackGeneration;
+      _hasFilteredSlots = true;
     }
     // Within one period slot the serving unit and cluster key are read once:
     // a slot replaced in the same epoch, e.g. after setAttribute changed the
@@ -2150,7 +2141,13 @@ class Context {
     if ((experiment != null) &&
         assignment.variant >= 0 &&
         (assignment.variant < experiment.data.variants.length)) {
-      assignment.variables = experiment.variables[assignment.variant] ?? {};
+      // A switchback's wrapper may omit an arm's variables: it serves none,
+      // as on a warm slot. A unit experiment indexes its list as in 2.x.
+      final List<Map<String, dynamic>?> variables = experiment.variables;
+      assignment.variables =
+          !experiment._switchback || assignment.variant < variables.length
+              ? variables[assignment.variant] ?? {}
+              : {};
       assignment._hasVariables = true;
     }
 
@@ -2190,11 +2187,13 @@ class Context {
       if (experiment != null && experiment._switchback) {
         _retainSwitchbackPeriod(experimentName, experiment, periodIndex);
       }
-    } else if (!assignment._switchback) {
+    } else if (!assignment._switchback &&
+        !(filtered && _sdkIndex[experimentName]?._switchback == false)) {
       // A unit read whose lookup returned another definition than the one
-      // installed meanwhile. 2.x cached it, so the next read validates it
-      // instead of exposing again, unless a read nested in the lookup
-      // already put a slot of its own there.
+      // installed meanwhile is cached, so the next read validates it instead
+      // of exposing again, unless a read nested in the lookup already put a
+      // slot of its own there. A hidden switchback's fallback is not the
+      // decision of a unit experiment installed meanwhile under that name.
       final Assignment? newer = assignmentCache_[experimentName];
       if (newer == null || identical(newer, rejected)) {
         assignmentCache_[experimentName] = assignment;
@@ -2202,6 +2201,17 @@ class Context {
     }
 
     return assignment;
+  }
+
+  // A visible read ends the filtered interval (Q8): a later hidden read
+  // exposes its fallback afresh.
+  @pragma('vm:never-inline')
+  void _endFilteredInterval(final String experimentName) {
+    final String key = '$experimentName$_switchbackKeySeparator$_filteredSlot';
+    final Assignment? fallback = assignmentCache_[key];
+    if (fallback != null && _filteredGenerations[fallback] != null) {
+      assignmentCache_.remove(key);
+    }
   }
 
   // A switchback slot is shared by the installed definition and the wrappers
@@ -2230,8 +2240,6 @@ class Context {
     return _viewOf(slot, served);
   }
 
-  // Only what reads and exposures use: a view is never cached or
-  // revalidated.
   static _SlotView _viewOf(
       final _SdkAssignment slot, final Map<String, dynamic>? served) {
     final _SlotView? held = slot.view;
@@ -2455,6 +2463,14 @@ class Context {
     return defaultValue;
   }
 
+  /// The definition a read of [experimentName] resolves. A subclass may
+  /// override it to hide, wrap or serve another definition.
+  ///
+  /// A read the override (or any other app callback, such as a `getAssignment`
+  /// or `getUnitHash` override or the event logger) makes while this read is
+  /// running is served, but the read that follows it has no consistency
+  /// guarantee: it may return either definition's decision and may or may not
+  /// queue an exposure.
   ExperimentVariables? getExperiment(final String experimentName) {
     return index_[experimentName];
   }
@@ -2557,9 +2573,18 @@ class Context {
               SwitchbackServing.sources(experiment.switchbackClusters);
           experimentVariables._switchbackServable =
               _switchbackScheduleServable(experimentVariables);
-        } else if (holdoutsById.isNotEmpty) {
-          experimentVariables._holdouts =
-              _resolveHoldouts(experiment.holdoutIds, holdoutsById);
+        } else {
+          experimentVariables._unitIdentity = [
+            experiment.id,
+            experiment.unitType,
+            experiment.iteration,
+            experiment.fullOnVariant,
+            List<double>.of(experiment.trafficSplit, growable: false)
+          ];
+          if (holdoutsById.isNotEmpty) {
+            experimentVariables._holdouts =
+                _resolveHoldouts(experiment.holdoutIds, holdoutsById);
+          }
         }
         // An unchanged key keeps the previous String, so cached assignments
         // still match it by identity and reads never compare rule contents.
@@ -2702,23 +2727,10 @@ class Context {
   // logError. Reads an event hook makes (an override's, before or after
   // super, or the configured logger's) are nested, so they never supply the
   // variables of an exposedTreatmentWithVariables in progress.
-  void _logEvent(final EventType event, final dynamic data) {
-    ++sdkCallDepth;
-    try {
-      logEvent(event, data);
-    } finally {
-      --sdkCallDepth;
-    }
-  }
+  void _logEvent(final EventType event, final dynamic data) =>
+      inSdkCall(() => logEvent(event, data));
 
-  void _logError(final dynamic error) {
-    ++sdkCallDepth;
-    try {
-      logError(error);
-    } finally {
-      --sdkCallDepth;
-    }
-  }
+  void _logError(final dynamic error) => inSdkCall(() => logError(error));
 
   void logError(error) {
     ++sdkCallDepth;
@@ -2999,6 +3011,8 @@ class ExperimentVariables {
   int _switchbackGeneration = 0;
   // Built by setData, not by an override.
   bool _built = false;
+  // A unit experiment's identity when installed (see _sameUnitIdentity).
+  List<Object?>? _unitIdentity;
 }
 
 // A switchback's identity as installed, copied from its Experiment so an
@@ -3044,7 +3058,6 @@ class _SwitchbackGrid {
               ]
             ]);
 
-  // Whether [clusters] holds this grid's cluster map, in the same order.
   bool hasClusters(final Map<String, String?>? clusters) {
     final List<String?>? entries = clusterEntries;
     if (clusters == null || entries == null) {
@@ -3125,7 +3138,7 @@ class _ServedSwitchback {
     // An app may edit a held map or list in place, so their contents are
     // compared against the grid's copies.
     if (!grid.hasClusters(dataClusters) ||
-        !_sameValues(dataValues, grid.clusterValues)) {
+        !const ListEquality<String>().equals(dataValues, grid.clusterValues)) {
       return false;
     }
     if (identical(dataRules, rules)) {
@@ -3144,25 +3157,6 @@ class _ServedSwitchback {
     }
     _equalRules[_equalRulesNext] = dataRules;
     _equalRulesNext = (_equalRulesNext + 1) % _equalRules.length;
-    return true;
-  }
-
-  static bool _sameValues(
-      final List<String>? data, final List<String>? values) {
-    if (identical(data, values)) {
-      return true;
-    }
-    if (data == null || values == null) {
-      return data == null && values == null;
-    }
-    if (data.length != values.length) {
-      return false;
-    }
-    for (int i = 0; i < data.length; ++i) {
-      if (data[i] != values[i]) {
-        return false;
-      }
-    }
     return true;
   }
 }
@@ -3218,7 +3212,6 @@ class _SdkAssignment extends Assignment {
   // Order of resolution within the context, to tell a slot a nested read
   // made from one that predates the read.
   int resolution = 0;
-  // The last view of this slot with other variables (see _servedBy).
   _SlotView? view;
 }
 
@@ -3229,7 +3222,6 @@ class _SlotView extends _SdkAssignment {
   _SlotView(this.slot, this.served);
 
   final _SdkAssignment slot;
-  // The lookup's variables for the slot's variant, before defaulting.
   final Map<String, dynamic>? served;
 
   // The slot's, so every view of it, held or not, and the slot agree.
@@ -3347,7 +3339,9 @@ class _HoldoutAssignment {
 /// runs nested and is ignored. Code inside objects the app passes to public
 /// SDK methods ([Assignment] getters, overridden field accessors such as
 /// `closed_`, [Context.experimentMatches] arguments) is out of scope, as in
-/// Java, which gives no pairing guarantee.
+/// Java, which gives no pairing guarantee. Nor is a read the app makes
+/// re-entrantly from a callback consistent with the read that follows it
+/// (see [Context.getExperiment]).
 MapEntry<int, Map<String, dynamic>> exposedTreatmentWithVariables(
     final Context context, final String experimentName) {
   final _Guard guard = _guardOf(context);

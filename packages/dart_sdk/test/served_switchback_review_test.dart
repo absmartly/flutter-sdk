@@ -197,8 +197,6 @@ void main() {
     });
   }
 
-  // A served switchback with the installed one's grid shares it; the memo
-  // still compares the served inputs, so warm reads build nothing.
   test('a served copy with another unit type builds once', () async {
     final h = await make();
     h.c.setData(ContextData.fromMap({
@@ -217,7 +215,6 @@ void main() {
     expect(h.pub.exposures, hasLength(1));
   });
 
-  // An in-place edit of the start moves the served schedule at once.
   test('a served switchback follows an edit of its start', () async {
     final h = await make();
     final e = decode(sb());
@@ -232,8 +229,6 @@ void main() {
     expect(h.pub.exposures, hasLength(1));
   });
 
-  // An in-place edit of the design re-derives the served schedule: an
-  // unknown design serves no draw.
   test('a served switchback follows an edit of its design', () async {
     final h = await make();
     final e = decode(sb());
@@ -246,8 +241,37 @@ void main() {
     expect(ContextCounters.servedGridBuilds, 1);
   });
 
-  // A switchback an override serves parses its rules once, however often
-  // revalidated.
+  // The served allow-list is compared in order, with null apart from empty
+  // (Q10): an edit of it rebuilds, an equal copy builds nothing.
+  for (final edit in ['in place', 'reorder', 'null to empty', 'equal copy']) {
+    test('a served switchback follows its allow-list ($edit)', () async {
+      final h = await make();
+      final e = decode(sb());
+      e.switchbackClusterValues =
+          edit == 'null to empty' ? null : ['store-42', 'store-7'];
+      h.c.serve = () => e;
+      expect(h.c.getTreatment('exp_sb'), isNotNull);
+      switch (edit) {
+        case 'in place':
+          e.switchbackClusterValues![1] = 'store-8';
+          break;
+        case 'reorder':
+          e.switchbackClusterValues = ['store-7', 'store-42'];
+          break;
+        case 'null to empty':
+          e.switchbackClusterValues = [];
+          break;
+        case 'equal copy':
+          e.switchbackClusterValues = ['store-42', 'store-7'];
+          break;
+      }
+      h.clock.now += 7;
+      ContextCounters.reset();
+      h.c.getTreatment('exp_sb');
+      expect(ContextCounters.servedGridBuilds, edit == 'equal copy' ? 0 : 1);
+    });
+  }
+
   test('an injected switchback parses its rules once', () async {
     final h = await make();
     final c = h.c, clock = h.clock;
@@ -263,8 +287,6 @@ void main() {
     expect(ContextCounters.ruleParses, 0);
   });
 
-  // Removing the served rules stops the rule win at once, as a refresh
-  // removing installed rules does.
   for (final how in ['decode', 'inPlace']) {
     test('removing served rules ($how) stops the rule win', () async {
       final h = await make();
@@ -302,7 +324,6 @@ void main() {
     expect(ContextCounters.servedRuleComparisons, 0);
   });
 
-  // The cluster map is compared before the rules identity.
   test('a cluster edit with identical rules rebuilds', () async {
     final h = await make();
     final e = decode(sb(rules: always1));

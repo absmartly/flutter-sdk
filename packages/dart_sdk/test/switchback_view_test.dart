@@ -1,6 +1,7 @@
-// A read through a wrapper of a warm switchback slot gets a view of the slot
-// with the wrapper's variables: the view publishes and reads as the slot
-// does. Also: a reentrant reinstall of an exposed unit decision.
+// Switchbacks read through getExperiment overrides: views of a shared slot,
+// hidden and reentrant reinstalls, filtered intervals and installed identity.
+// No test here asserts the result of a read that follows one an app callback
+// made re-entrantly: that has no consistency guarantee.
 import 'dart:async';
 
 import 'package:absmartly_dart/src/audience_matcher.dart';
@@ -17,6 +18,7 @@ import 'package:absmartly_dart/src/json/context_data.dart';
 import 'package:absmartly_dart/src/json/context_holdout.dart';
 import 'package:absmartly_dart/src/json/experiment.dart';
 import 'package:absmartly_dart/src/json/experiment_variant.dart';
+import 'package:absmartly_dart/src/json/exposure.dart';
 import 'package:test/test.dart';
 
 import 'switchback_test_support.dart';
@@ -80,7 +82,6 @@ void main() {
     return context;
   }
 
-  // a wrapper read of a warm overridden slot publishes it as overridden.
   test('a wrapper read of a warm overridden slot is published as overridden',
       () async {
     final context = await create([sb(2, hour)]);
@@ -94,7 +95,6 @@ void main() {
     ]);
   });
 
-  // a wrapper read of a warm custom-assigned slot publishes custom.
   test('a wrapper read of a warm custom slot is published as custom', () async {
     final context = await create([sb(2, hour)]);
     context.setCustomAssignment('exp_sb', 1);
@@ -106,8 +106,6 @@ void main() {
         [exposure(1, 'exp_sb', 1, anchor + 10, custom: true)]);
   });
 
-  // a wrapper read of a warm non-strict audience-mismatch slot keeps the
-  // flag on the published exposure.
   test('a wrapper read of a warm audience-mismatch slot keeps the flag',
       () async {
     final context = await create([
@@ -127,8 +125,7 @@ void main() {
     ]);
   });
 
-  // a view of a slot with variables is read as having them by the
-  // holdout-key variable path (_resolveVariableValue skips !_hasVariables).
+  // The holdout-key path skips a candidate without variables.
   test('a wrapper read of a holdout-covered key takes the view\'s variables',
       () async {
     late _Lookup context;
@@ -159,8 +156,6 @@ void main() {
     expect(context.peekVariableValue('sb.arm', -1), 11);
   });
 
-  // a wrapper whose list has no entry (or null) for the
-  // slot's arm serves no variables, warm as cold, not the installed ones.
   for (final shape in ['short list', 'null entry']) {
     test('a warm wrapper read with a $shape serves no variables', () async {
       final context = await create([sb(2, hour)..fullOnVariant = 1]);
@@ -189,8 +184,6 @@ void main() {
     });
   }
 
-  // the Assignment a wrapper's getAssignment returns for a
-  // warm slot carries the slot's public identity fields, as an unwrapped one.
   test('a wrapper\'s Assignment of a warm slot keeps its identity fields',
       () async {
     final context = await create([
@@ -210,9 +203,6 @@ void main() {
     expect(wrapped.trafficSplit, [0.25, 0.75]);
   });
 
-  // a lookup that reinstalls an overridden unit experiment over an
-  // interim switchback, and returns it, does not expose the already-exposed
-  // unit decision again (79ba307, main and an install before the read: none).
   test('a reentrant reinstall of an overridden unit over a switchback',
       () async {
     final context = await create([asUnit(sb(2, hour))]);
@@ -234,8 +224,6 @@ void main() {
     expect(context.getTreatment('exp_sb'), 0);
     expect(await h.publishExposures(context), isEmpty);
   });
-  // Every public field of the Assignment a wrapper's read returns is the
-  // slot's, but its variables.
   test('a view carries every public field of its slot', () async {
     final context = await create([
       sb(2, hour)
@@ -269,7 +257,6 @@ void main() {
     expect(view.variables, {'sb.arm': 11});
   });
 
-  // A wrapper with no variables for an arm that has none builds no view.
   test('a wrapper with no variables for an arm with none builds no view',
       () async {
     final context = await create([
@@ -292,8 +279,6 @@ void main() {
     }
     expect(ContextCounters.slotViews, 0);
   });
-  // Every view handed out reads the slot's exposure, not the one it was
-  // returned with.
   test('a view returned earlier reads its slot\'s exposure', () async {
     final context = await create([sb(2, hour)..fullOnVariant = 1]);
     h.clock.now = anchor + 10;
@@ -348,5 +333,168 @@ void main() {
       null,
       true
     ]);
+  });
+
+  for (final shape in ['short list', 'null entry']) {
+    test('a cold wrapper read with a $shape serves no variables', () async {
+      final context = await create([sb(2, hour)..fullOnVariant = 1]);
+      context.lookup = (name, lookUp) => ExperimentVariables()
+        ..data = lookUp()!.data
+        ..variables = shape == 'short list'
+            ? [
+                {'sb.arm': 10}
+              ]
+            : [
+                {'sb.arm': 10},
+                null
+              ];
+      h.clock.now = anchor + 10;
+      expect(context.getVariableValue('sb.arm', -1), -1);
+      expect(context.getTreatment('exp_sb'), 1);
+      expect(context.getAssignment('exp_sb').variables, isEmpty);
+      expect(await h.publishExposures(context), hasLength(1));
+    });
+  }
+
+  test('a hidden reinstall of a unit keeps its fallback out of the unit slot',
+      () async {
+    final context = await create([sb(2, hour)]);
+    context.setOverride('exp_sb', 1);
+    ContextData? reentrant = dataOf([asUnit(sb(2, hour))]);
+    context.lookup = (name, lookUp) {
+      final ContextData? data = reentrant;
+      reentrant = null;
+      if (data != null) {
+        context.setData(data);
+      }
+      return null;
+    };
+    h.clock.now = anchor + 10;
+    expect(context.getTreatment('exp_sb'), 1);
+    final hidden = await h.publishExposures(context);
+    expect([for (final e in hidden) e.id], [0]);
+    context.lookup = null;
+    final Assignment visible = context.getAssignment('exp_sb');
+    expect([visible.id, visible.unitType], [1, unitType]);
+    expect(context.getVariableValue('sb.arm', -1), 1);
+    expect([for (final e in await h.publishExposures(context)) e.id], [1]);
+  });
+
+  // Q8: one fallback per continuous filtered interval.
+  test('a visible read ends a filtered interval', () async {
+    final context = await create([sb(2, hour)..fullOnVariant = 1]);
+    h.clock.now = anchor + 10;
+    List<int> ids(List<Exposure> e) => [for (final x in e) x.id];
+    context.lookup = (_, __) => null;
+    expect(context.getTreatment('exp_sb'), 0);
+    expect(context.getTreatment('exp_sb'), 0);
+    expect(ids(await h.publishExposures(context)), [0]);
+    context.lookup = null;
+    expect(context.getTreatment('exp_sb'), 1);
+    expect(ids(await h.publishExposures(context)), [1]);
+    context.lookup = (_, __) => null;
+    expect(context.getTreatment('exp_sb'), 0);
+    h.clock.now = anchor + hour + 10;
+    expect(context.getTreatment('exp_sb'), 0);
+    expect(ids(await h.publishExposures(context)), [0]);
+    context.lookup = null;
+    h.clock.now = anchor + 20;
+    expect(context.getTreatment('exp_sb'), 1);
+    expect(await h.publishExposures(context), isEmpty);
+  });
+
+  for (final reuse in [true, false]) {
+    test('a served switchback after a unit id edit (reused object: $reuse)',
+        () async {
+      final Experiment served = sb(2, 2 * hour)..fullOnVariant = 1;
+      final Experiment unit = asUnit(sb(2, hour))..id = 7;
+      final context = await create([unit]);
+      context.lookup = (name, lookUp) {
+        lookUp();
+        return ExperimentVariables()
+          ..data = served
+          ..variables = [
+            {'sb.arm': 0},
+            {'sb.arm': 1}
+          ];
+      };
+      h.clock.now = anchor + 10;
+      expect(context.getTreatment('exp_sb'), 1);
+      expect(await h.publishExposures(context), hasLength(1));
+      final Experiment next =
+          reuse ? (unit..id = 8) : (asUnit(sb(2, hour))..id = 8);
+      context.setData(dataOf([next]));
+      h.clock.now = anchor + 20;
+      expect(context.getTreatment('exp_sb'), 1);
+      expect(context.getTreatment('exp_sb'), 1);
+      expect(await h.publishExposures(context), hasLength(1));
+    });
+  }
+  test('a served grid does not borrow another grid\'s cluster', () async {
+    final context = await create([sb(2, hour)]);
+    final Experiment b = sb(2, hour)
+      ..fullOnVariant = 1
+      ..switchbackClusters = {unitType: 'no_such_path'};
+    h.clock.now = anchor + 10;
+    expect(context.peekTreatment('exp_sb'), draw(clusterKey, 0, 2));
+    context.lookup = (name, lookUp) => ExperimentVariables()
+      ..data = b
+      ..variables = [
+        {'sb.arm': 0},
+        {'sb.arm': 1}
+      ];
+    expect(context.getTreatment('exp_sb'), 0);
+    expect(await h.publishExposures(context), isEmpty);
+  });
+
+  // A unit experiment's variables are indexed as in 2.x: a short list in a
+  // wrapper over a unit experiment still throws, cold.
+  test('a unit wrapper with a short list throws as in 2.x', () async {
+    final context = await create([asUnit(sb(2, hour))..fullOnVariant = 1]);
+    context.lookup = (name, lookUp) => ExperimentVariables()
+      ..data = lookUp()!.data
+      ..variables = [
+        {'sb.arm': 10}
+      ];
+    expect(() => context.getTreatment('exp_sb'), throwsA(anything));
+  });
+
+  test('a served switchback after an in-place traffic edit of the unit',
+      () async {
+    final Experiment served = sb(2, 2 * hour)..fullOnVariant = 1;
+    final Experiment unit = asUnit(sb(2, hour))..id = 7;
+    final context = await create([unit]);
+    context.lookup = (name, lookUp) {
+      lookUp();
+      return ExperimentVariables()
+        ..data = served
+        ..variables = [
+          {'sb.arm': 0},
+          {'sb.arm': 1}
+        ];
+    };
+    h.clock.now = anchor + 10;
+    context.getTreatment('exp_sb');
+    expect(await h.publishExposures(context), hasLength(1));
+    unit.trafficSplit[0] = 0.5;
+    unit.trafficSplit[1] = 0.5;
+    context.setData(dataOf([unit]));
+    h.clock.now = anchor + 20;
+    context.getTreatment('exp_sb');
+    expect(await h.publishExposures(context), hasLength(1));
+  });
+
+  test('a visible read leaves a caller entry at the filtered key', () async {
+    final context = await create([sb(2, hour)..fullOnVariant = 1]);
+    h.clock.now = anchor + 10;
+    context.lookup = (_, __) => null;
+    context.getTreatment('exp_sb');
+    final String key = context.assignmentCache_.keys
+        .firstWhere((k) => k.startsWith('exp_sb') && k != 'exp_sb');
+    final Assignment own = Assignment()..name = 'exp_sb';
+    context.assignmentCache_[key] = own;
+    context.lookup = null;
+    context.getTreatment('exp_sb');
+    expect(context.assignmentCache_[key], same(own));
   });
 }

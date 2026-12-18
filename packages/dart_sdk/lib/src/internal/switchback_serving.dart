@@ -84,9 +84,6 @@ class SwitchbackServing {
   // path, which reads none.
   final int readAt;
 
-  SwitchbackServing at(final int readAt) =>
-      SwitchbackServing._(status, unit, clusterKey, readAt);
-
   bool servesSameAs(final SwitchbackServing other) =>
       unit?.type == other.unit?.type && clusterKey == other.clusterKey;
 
@@ -101,12 +98,13 @@ class SwitchbackServing {
   // [sources] in declared order, for a readable cluster map. The declared
   // source order alone decides which unit serves: the source loop is the
   // outer one. [read] gives the cluster key at a path (normalized, null for
-  // none) or [conflicting].
+  // none) or [conflicting]. [readAt] is the clock reading [read] uses.
   static SwitchbackServing resolve(
       final List<SwitchbackSource> sources,
       final List<String>? allowedValues,
       final List<SwitchbackUnit> units,
-      final Object? Function(SwitchbackAttributePath path) read) {
+      final Object? Function(SwitchbackAttributePath path) read,
+      [final int readAt = 0]) {
     SwitchbackUnit? first;
     SwitchbackUnit? serving;
     String? key;
@@ -136,12 +134,13 @@ class SwitchbackServing {
     }
 
     if (first == null) {
-      return _absent;
+      return SwitchbackServing._(SwitchbackStatus.absent, null, null, readAt);
     }
     if (key == null || disagreement || !allowed(allowedValues, key)) {
-      return SwitchbackServing._(SwitchbackStatus.ineligible, first, null);
+      return SwitchbackServing._(
+          SwitchbackStatus.ineligible, first, null, readAt);
     }
-    return SwitchbackServing._(SwitchbackStatus.eligible, serving, key);
+    return SwitchbackServing._(SwitchbackStatus.eligible, serving, key, readAt);
   }
 
   // The Collector's compatibility path for a missing, empty or unreadable
