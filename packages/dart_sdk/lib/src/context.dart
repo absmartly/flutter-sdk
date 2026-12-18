@@ -514,13 +514,6 @@ class Context {
   void _queueExposure(final Assignment assignment, final int resolvedAt) {
     if (!assignment.exposed) {
       assignment.exposed = true;
-      if (assignment is _SlotView) {
-        final _SdkAssignment slot = assignment.slot;
-        if (slot.exposed) {
-          return;
-        }
-        slot.exposed = true;
-      }
       // A switchback the Collector records nothing for publishes nothing.
       if (assignment._switchbackSilent) {
         return;
@@ -1767,8 +1760,11 @@ class Context {
               ? _installedFor(experiment, current, beforeIndex[experimentName])
               : beforeIndex[experimentName];
       Assignment? rejected;
+      // A unit experiment a lookup that installed data returned is checked
+      // as in 2.x, even over a switchback installed before.
       if ((experiment == null || !experiment._switchback) &&
-          installed?._switchback != true) {
+          (installed?._switchback != true ||
+              (reinstalled && experiment != null))) {
         final Assignment? cached = unitSnapshot;
         // Checked against the definition the lookup returned, as in 2.x,
         // even when the lookup installed new data: returning the slot does
@@ -2240,9 +2236,7 @@ class Context {
       final _SdkAssignment slot, final Map<String, dynamic>? served) {
     final _SlotView? held = slot.view;
     if (held != null && identical(held.served, served)) {
-      return held
-        ..exposed = slot.exposed
-        ..resolvedAt = slot.resolvedAt;
+      return held..resolvedAt = slot.resolvedAt;
     }
     ContextCounters.slotViews++;
     final _SlotView view = _SlotView(slot, served)
@@ -2262,7 +2256,6 @@ class Context {
       .._ruleOverride = slot._ruleOverride
       ..variables = served ?? {}
       .._hasVariables = true
-      ..exposed = slot.exposed
       ..grid = slot.grid
       ..serving = slot.serving
       ..silent = slot.silent
@@ -3230,7 +3223,7 @@ class _SdkAssignment extends Assignment {
 }
 
 // A cached switchback slot as a read with other variables sees it. Never
-// cached itself; exposing it exposes the slot. A switchback is never held
+// cached itself; it shares the slot's exposure. A switchback is never held
 // out, so only _queueExposure exposes one.
 class _SlotView extends _SdkAssignment {
   _SlotView(this.slot, this.served);
@@ -3238,6 +3231,12 @@ class _SlotView extends _SdkAssignment {
   final _SdkAssignment slot;
   // The lookup's variables for the slot's variant, before defaulting.
   final Map<String, dynamic>? served;
+
+  // The slot's, so every view of it, held or not, and the slot agree.
+  @override
+  bool get exposed => slot.exposed;
+  @override
+  set exposed(final bool value) => slot.exposed = value;
 }
 
 extension _SwitchbackAssignmentFields on Assignment {
