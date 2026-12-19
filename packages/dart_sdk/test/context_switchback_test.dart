@@ -1930,7 +1930,8 @@ void main() {
 
   // A visible read that ends a stale epoch, and with it the filtered interval
   // (Q8): the next hidden read exposes its fallback once more, then nothing.
-  test('a stale epoch drop keeps the current filtered fallback', () async {
+  test('a visible read after a stale epoch drop ends the filtered interval',
+      () async {
     late _HookingContext context;
     await h.create(dataOf([sb(2, hour)]),
         subclass: (clock, config, data, provider, publisher, logger) =>
@@ -4552,7 +4553,6 @@ class _DepthContext extends Context {
   EventType? watch;
   bool failNextRefresh = false;
   final List<int> depths = [];
-  final List<int> setDataDepths = [];
   final List<int> logErrorDepths = [];
 
   @override
@@ -4575,7 +4575,6 @@ class _DepthContext extends Context {
       failNextRefresh = false;
       throw StateError('refresh failed');
     }
-    setDataDepths.add(sdkCallDepth);
     super.setData(data);
   }
 }

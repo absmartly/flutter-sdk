@@ -497,4 +497,89 @@ void main() {
     context.getTreatment('exp_sb');
     expect(context.assignmentCache_[key], same(own));
   });
+  // A visible read of any definition, a served unit experiment included,
+  // ends the filtered interval.
+  test('a served unit read ends a filtered interval', () async {
+    final context = await create([sb(2, hour)..fullOnVariant = 1]);
+    final Experiment unit = asUnit(sb(2, hour));
+    h.clock.now = anchor + 10;
+    final counts = <int>[];
+    for (final mode in ['hidden', 'unit', 'hidden']) {
+      context.lookup = mode == 'hidden'
+          ? (_, __) => null
+          : (_, __) => ExperimentVariables()
+            ..data = unit
+            ..variables = [
+              {'sb.arm': 0},
+              {'sb.arm': 1}
+            ];
+      context.getTreatment('exp_sb');
+      counts.add((await h.publishExposures(context)).length);
+    }
+    expect(counts, [1, 1, 1]);
+  });
+
+  for (final shape in ['short list', 'null entry']) {
+    test('a cold wrapper read with a $shape resolves a slot without variables',
+        () async {
+      final context = await create([sb(2, hour)..fullOnVariant = 1]);
+      context.lookup = (name, lookUp) => ExperimentVariables()
+        ..data = lookUp()!.data
+        ..variables = shape == 'short list'
+            ? [
+                {'sb.arm': 10}
+              ]
+            : [
+                {'sb.arm': 10},
+                null
+              ];
+      h.clock.now = anchor + 10;
+      final Assignment cold = context.getAssignment('exp_sb');
+      expect(cold.variant, 1);
+      expect(cold.variables, isEmpty);
+    });
+  }
+
+  // A hidden lookup that removes the switchback leaves its fallback where a
+  // hidden read of an absent experiment is cached, as in 2.x; a unit
+  // installed later serves and exposes its own decision.
+  test('a hidden lookup that removes the switchback', () async {
+    final context = await create([sb(2, hour)]);
+    context.setOverride('exp_sb', 1);
+    bool once = true;
+    context.lookup = (name, lookUp) {
+      if (!once) {
+        return lookUp();
+      }
+      once = false;
+      context.setData(dataOf([]));
+      return null;
+    };
+    h.clock.now = anchor + 10;
+    context.getTreatment('exp_sb');
+    expect(await h.publishExposures(context), hasLength(1));
+    context.lookup = null;
+    context.getTreatment('exp_sb');
+    expect(await h.publishExposures(context), isEmpty);
+    context.setData(dataOf([asUnit(sb(2, hour))]));
+    final Assignment unit = context.getAssignment('exp_sb');
+    context.getTreatment('exp_sb');
+    expect([unit.id, unit.unitType], [1, unitType]);
+    expect(await h.publishExposures(context), hasLength(1));
+  });
+
+  test('an ineligible slot is stamped with its cluster-read instant', () async {
+    final context = await create([
+      sb(2, hour)..switchbackClusterValues = ['store-7']
+    ]);
+    context.setOverride('exp_sb', 1);
+    h.clock.now = anchor + 10;
+    context.peekTreatment('exp_sb');
+    h.clock.now = anchor + 20;
+    context.setAttribute(clusterPath, 'store-7');
+    h.clock.now = anchor + 30;
+    expect(context.getTreatment('exp_sb'), 1);
+    expect([for (final e in await h.publishExposures(context)) e.exposedAt],
+        [anchor + 10]);
+  });
 }

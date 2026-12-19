@@ -1896,6 +1896,8 @@ class Context {
   // Whether a filtered fallback was ever resolved, so visible reads look for
   // one to retire only then.
   bool _hasFilteredSlots = false;
+  // The names whose filtered fallback may be held.
+  final Set<String> _filteredNames = {};
 
   // Per name, the definition last served for a switchback only an override
   // carried to a read, holding the generation its slots belong to.
@@ -1950,9 +1952,10 @@ class Context {
     final bool filtered = experiment == null && installed?._switchback == true;
     if (filtered) {
       cacheKey = '$experimentName$_switchbackKeySeparator$_filteredSlot';
+      _filteredNames.add(experimentName);
     } else if (experiment != null &&
-        experiment._switchback &&
-        _hasFilteredSlots) {
+        _hasFilteredSlots &&
+        _filteredNames.remove(experimentName)) {
       _endFilteredInterval(experimentName);
     }
     final bool canUseCache = isInstalledEpoch();
@@ -2470,7 +2473,7 @@ class Context {
   /// or `getUnitHash` override or the event logger) makes while this read is
   /// running is served, but the read that follows it has no consistency
   /// guarantee: it may return either definition's decision and may or may not
-  /// queue an exposure.
+  /// queue an exposure, but never exposes a decision already exposed again.
   ExperimentVariables? getExperiment(final String experimentName) {
     return index_[experimentName];
   }
