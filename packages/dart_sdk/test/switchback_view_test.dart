@@ -657,4 +657,25 @@ void main() {
     context.getTreatment('exp_sb');
     expect(await h.publishExposures(context), hasLength(1));
   });
+  // A filtered interval belongs to one experiment name.
+  test('a visible read of another experiment keeps the filtered interval',
+      () async {
+    final context = await create([
+      sb(2, hour)..fullOnVariant = 1,
+      switchback(2, 'exp_other', 2, hour)..fullOnVariant = 1
+    ]);
+    final Set<String> hidden = {'exp_sb', 'exp_other'};
+    context.lookup = (name, lookUp) => hidden.contains(name) ? null : lookUp();
+    h.clock.now = anchor + 10;
+    context.getTreatment('exp_sb');
+    context.getTreatment('exp_other');
+    expect([for (final e in await h.publishExposures(context)) e.name],
+        ['exp_sb', 'exp_other']);
+    hidden.remove('exp_other');
+    context.getTreatment('exp_other');
+    expect([for (final e in await h.publishExposures(context)) e.name],
+        ['exp_other']);
+    context.getTreatment('exp_sb');
+    expect(await h.publishExposures(context), isEmpty);
+  });
 }
