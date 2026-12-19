@@ -1731,6 +1731,13 @@ class Context {
             rejected: rejected);
       }
       experiment = _withGrid(experiment);
+      // A visible read ends the filtered interval (Q8), whichever slot then
+      // serves it: a later hidden read exposes its fallback afresh.
+      if (experiment != null &&
+          _hasFilteredSlots &&
+          _filteredNames.remove(experimentName)) {
+        _endFilteredInterval(experimentName);
+      }
       final ExperimentVariables? current = _sdkIndex[experimentName];
       // A lookup that installed data is read under the definition it looked
       // up before, as 2.x read the returned one, unless it returned the
@@ -1953,10 +1960,6 @@ class Context {
     if (filtered) {
       cacheKey = '$experimentName$_switchbackKeySeparator$_filteredSlot';
       _filteredNames.add(experimentName);
-    } else if (experiment != null &&
-        _hasFilteredSlots &&
-        _filteredNames.remove(experimentName)) {
-      _endFilteredInterval(experimentName);
     }
     final bool canUseCache = isInstalledEpoch();
     if (canUseCache &&

@@ -497,8 +497,6 @@ void main() {
     context.getTreatment('exp_sb');
     expect(context.assignmentCache_[key], same(own));
   });
-  // A visible read of any definition, a served unit experiment included,
-  // ends the filtered interval.
   test('a served unit read ends a filtered interval', () async {
     final context = await create([sb(2, hour)..fullOnVariant = 1]);
     final Experiment unit = asUnit(sb(2, hour));
@@ -581,5 +579,82 @@ void main() {
     expect(context.getTreatment('exp_sb'), 1);
     expect([for (final e in await h.publishExposures(context)) e.exposedAt],
         [anchor + 10]);
+  });
+  // Whichever slot serves the visible read, including a cached unit decision
+  // a lookup that reinstalled returns, it ends the filtered interval; an
+  // install between the reads does too.
+  for (final install in [
+    'between reads',
+    'equal in lookup',
+    'regrid in lookup'
+  ]) {
+    for (final peekFirst in [false, true]) {
+      test(
+          'a served unit read ends a filtered interval ($install, '
+          '${peekFirst ? 'peek then read' : 'read'})', () async {
+        final context = await create([sb(2, hour)..fullOnVariant = 1]);
+        final Experiment unit = asUnit(sb(2, hour))..id = 5;
+        ExperimentVariables served() => ExperimentVariables()
+          ..data = unit
+          ..variables = [
+            {'sb.arm': 0},
+            {'sb.arm': 1}
+          ];
+        void read() {
+          if (peekFirst) {
+            context.peekTreatment('exp_sb');
+          }
+          context.getTreatment('exp_sb');
+        }
+
+        Future<List<int>> ids() async =>
+            [for (final e in await h.publishExposures(context)) e.id];
+        h.clock.now = anchor + 10;
+        context.lookup = (_, __) => served();
+        read();
+        await ids();
+        context.lookup = (_, __) => null;
+        read();
+        expect(await ids(), [0]);
+        final ContextData data = dataOf([
+          sb(2, install == 'regrid in lookup' ? 2 * hour : hour)
+            ..fullOnVariant = 1
+        ]);
+        if (install == 'between reads') {
+          context.setData(data);
+          context.lookup = (_, __) => served();
+        } else {
+          context.lookup = (_, __) {
+            context.lookup = (_, __) => served();
+            context.setData(data);
+            return served();
+          };
+        }
+        read();
+        await ids();
+        context.lookup = (_, __) => null;
+        read();
+        read();
+        expect(await ids(), [0]);
+      });
+    }
+  }
+
+  // A refresh leaves the names with a held fallback: the next visible read
+  // still ends the interval.
+  test('a refresh between intervals keeps the interval end', () async {
+    final context = await create([sb(2, hour)..fullOnVariant = 1]);
+    h.clock.now = anchor + 10;
+    context.lookup = (_, __) => null;
+    context.getTreatment('exp_sb');
+    expect(await h.publishExposures(context), hasLength(1));
+    await h.refreshTo(context, [sb(2, hour)..fullOnVariant = 1]);
+    context.lookup = null;
+    context.getTreatment('exp_sb');
+    expect(await h.publishExposures(context), hasLength(1));
+    context.lookup = (_, __) => null;
+    context.getTreatment('exp_sb');
+    context.getTreatment('exp_sb');
+    expect(await h.publishExposures(context), hasLength(1));
   });
 }
