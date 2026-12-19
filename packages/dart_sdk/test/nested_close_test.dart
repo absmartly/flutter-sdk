@@ -349,7 +349,6 @@ void main() {
       };
       context = await _create(publisher);
       context.track('first', null);
-      // The publisher, and the close() it calls, run in this zone.
       runZonedGuarded(() {
         context.publish().catchError((_) {});
       }, (error, stack) => unhandled.add(error));
@@ -370,7 +369,6 @@ void main() {
       'when its resend of an earlier nested batch fails', () async {
     final unhandled = <Object>[];
     Object? callerError;
-    // Calls that return null fail at once; the others are delivered.
     final publisher = ControlledPublisher(failAfterHeld: true);
     publisher.onPublish = (call) {
       if (call == 1) {
@@ -436,6 +434,44 @@ void main() {
       ['x'],
       ['second'],
       ['x'],
+    ]);
+  });
+
+  test(
+      'a close called inside the publisher with nothing queued waits for '
+      'its held batch without spinning microtasks', () async {
+    // A close that polled the batch through completed futures would keep the
+    // microtask queue full and starve the timer that delivers it; past the
+    // cap, scheduling stops so such a regression fails instead of hanging.
+    var microtasks = 0;
+    final settled = <String>[];
+    final publisher = ControlledPublisher(held: 1);
+    Future<void>? nested;
+    publisher.onPublish = (call) {
+      nested = context.close().whenComplete(() => settled.add('nested'));
+      Timer(const Duration(milliseconds: 20),
+          () => publisher.deliveries[0].complete());
+      return null;
+    };
+    context = await _create(publisher);
+    context.track('first', null);
+    await runZoned(() async {
+      final Future<void> outer =
+          context.publish().whenComplete(() => settled.add('outer'));
+      await Future.wait([outer, nested!]).timeout(const Duration(seconds: 2));
+    }, zoneSpecification:
+        ZoneSpecification(scheduleMicrotask: (self, parent, zone, callback) {
+      if (++microtasks < 10000) {
+        parent.scheduleMicrotask(zone, callback);
+      }
+    }));
+    await Future<void>.delayed(Duration.zero);
+
+    expect(microtasks, lessThan(100));
+    expect(settled, ['nested', 'outer']);
+    expect(context.isClosed(), isTrue);
+    expect(publisher.sent, [
+      ['first'],
     ]);
   });
 

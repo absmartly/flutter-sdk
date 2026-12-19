@@ -21,7 +21,31 @@ class ContextCounters {
 
   static int holdoutSetComparisons = 0;
 
+  static int switchbackPeriodLookups = 0;
+
+  static int switchbackServingResolutions = 0;
+
+  static int slowAssignmentLookups = 0;
+
+  static int keyOrderScans = 0;
+
+  static int ruleEvaluations = 0;
+
   static int modelFieldProbes = 0;
+
+  static int plainUnitHits = 0;
+
+  static int unitLookupChecks = 0;
+
+  static int customDefinitionChecks = 0;
+
+  static int servedGridBuilds = 0;
+
+  static int servedRuleComparisons = 0;
+
+  static int ruleParses = 0;
+  // Views of a cached switchback slot built for a read with other variables.
+  static int slotViews = 0;
 
   static void reset() {
     attributesMapBuilds = 0;
@@ -33,6 +57,18 @@ class ContextCounters {
     variableCandidateLookups = 0;
     assignmentLookups = 0;
     holdoutSetComparisons = 0;
+    switchbackPeriodLookups = 0;
+    switchbackServingResolutions = 0;
+    slowAssignmentLookups = 0;
+    keyOrderScans = 0;
+    ruleEvaluations = 0;
     modelFieldProbes = 0;
+    plainUnitHits = 0;
+    unitLookupChecks = 0;
+    customDefinitionChecks = 0;
+    servedGridBuilds = 0;
+    servedRuleComparisons = 0;
+    ruleParses = 0;
+    slotViews = 0;
   }
 }
