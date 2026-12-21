@@ -3754,9 +3754,6 @@ void main() {
     expect(resolution.unitType, unitType);
   });
 
-  // Q8: a filtered fallback is kept once per continuous filtered state, as
-  // Java's not-found path keys it by the bare name: crossing a period
-  // boundary while filtered exposes nothing new.
   test('a filtered fallback is exposed once across a period boundary',
       () async {
     late _HookingContext context;
@@ -4516,7 +4513,6 @@ class _ScriptedContext extends Context {
   }
 }
 
-// Records the SDK call depth the provider's getContextData runs at.
 class _DepthProvider implements ContextDataProvider {
   _DepthProvider(this.inner);
 
@@ -4530,7 +4526,6 @@ class _DepthProvider implements ContextDataProvider {
   }
 }
 
-// Records the SDK call depth its overridden hooks run at.
 class _DepthContext extends Context {
   _DepthContext(
       Clock clock,

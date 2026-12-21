@@ -1,7 +1,6 @@
 // The exact-context shortcuts keep the readiness and lifecycle errors of
-// the full read, and a hidden lookup that reinstalls keeps 2.x caching.
+// the full read.
 import 'dart:async';
-import 'dart:convert';
 
 import 'package:absmartly_dart/absmartly_dart.dart';
 import 'package:absmartly_dart/src/audience_matcher.dart';
@@ -68,33 +67,6 @@ Map<String, dynamic> exp(int id, String name,
 ContextData dataOf(List<Map<String, dynamic>> e) =>
     ContextData.fromMap({'experiments': e});
 
-ExperimentVariables evOf(Experiment e) => ExperimentVariables()
-  ..data = e
-  ..variables = [
-    for (final v in e.variants) jsonDecode(v.config!) as Map<String, dynamic>
-  ];
-
-class Hooked extends Context {
-  Hooked(Clock c, ContextConfig cfg, ContextData d, Pub pub)
-      : super(
-            c,
-            cfg,
-            Completer<ContextData>()..complete(d),
-            NoProvider(),
-            pub,
-            DefaultVariableParser(),
-            AudienceMatcher(DefaultAudienceDeserializer()),
-            null);
-  ExperimentVariables? Function(String, ExperimentVariables? Function())? hook;
-  @override
-  ExperimentVariables? getExperiment(String n) {
-    final h = hook;
-    return h == null
-        ? super.getExperiment(n)
-        : h(n, () => super.getExperiment(n));
-  }
-}
-
 void main() {
   for (final state in ['closed', 'closing']) {
     for (final api in ['getTreatment', 'peekTreatment']) {
@@ -132,40 +104,6 @@ void main() {
     }
   }
 
-  // 2.2 caches the read a hidden lookup returned when a nested read reinstalled
-  // meanwhile, so the next read through a served unit definition is not exposed again.
-  test('a hidden lookup that reinstalls keeps its unit fallback slot',
-      () async {
-    final clock = MClock(anchor + 2 * hour + 1000);
-    final config = ContextConfig.create()..setPublishDelay(-1);
-    config.setUnit('store_id', 'u1');
-    final pub = Pub();
-    final ctx = Hooked(clock, config, dataOf([exp(1, 'exp_sb')]), pub);
-    ctx.setAttribute('store_key', 'store-42');
-    await ctx.waitUntilReady();
-    ctx.setOverride('exp_sb', 1);
-    final unit = Experiment.fromMap(exp(1, 'exp_sb', switchback: false));
-    bool once = true;
-    bool serveUnit = false;
-    ctx.hook = (n, sup) {
-      if (n != 'exp_sb') return sup();
-      if (serveUnit) return evOf(unit);
-      if (once) {
-        once = false;
-        ctx.overrides_.remove('exp_sb');
-        ctx.peekTreatment('exp_sb');
-        ctx.setData(dataOf([exp(1, 'exp_sb')]));
-      }
-      return null;
-    };
-    expect(ctx.getTreatment('exp_sb'), 1);
-    ctx.setOverride('exp_sb', 1);
-    serveUnit = true;
-    clock.now += 7;
-    expect(ctx.getTreatment('exp_sb'), 1);
-    await ctx.publish();
-    expect([for (final e in pub.events) ...e.exposures], hasLength(1));
-  });
   for (final api in ['getTreatment', 'peekTreatment']) {
     test(
         'a warm slot of a factory context: $api throws not ready once data_ is cleared',

@@ -380,7 +380,6 @@ void main() {
     expect([for (final e in await h.publishExposures(context)) e.id], [1]);
   });
 
-  // Q8: one fallback per continuous filtered interval.
   test('a visible read ends a filtered interval', () async {
     final context = await create([sb(2, hour)..fullOnVariant = 1]);
     h.clock.now = anchor + 10;
@@ -538,9 +537,7 @@ void main() {
     });
   }
 
-  // A hidden lookup that removes the switchback leaves its fallback where a
-  // hidden read of an absent experiment is cached, as in 2.x; a unit
-  // installed later serves and exposes its own decision.
+  // A later install ends the hidden interval even if no lookup became visible.
   test('a hidden lookup that removes the switchback', () async {
     final context = await create([sb(2, hour)]);
     context.setOverride('exp_sb', 1);
@@ -657,7 +654,6 @@ void main() {
     context.getTreatment('exp_sb');
     expect(await h.publishExposures(context), hasLength(1));
   });
-  // A filtered interval belongs to one experiment name.
   test('a visible read of another experiment keeps the filtered interval',
       () async {
     final context = await create([
@@ -677,5 +673,77 @@ void main() {
         ['exp_other']);
     context.getTreatment('exp_sb');
     expect(await h.publishExposures(context), isEmpty);
+  });
+  test('a hidden regrid keeps its fallback out of a served unit slot',
+      () async {
+    final context = await create([sb(2, hour)]);
+    context.setOverride('exp_sb', 1);
+    final unit = asUnit(sb(2, hour))..id = 5;
+    h.clock.now = anchor + 10;
+    context.lookup = (_, __) {
+      context.lookup = (_, __) => ExperimentVariables()
+        ..data = unit
+        ..variables = [
+          {'sb.arm': 0},
+          {'sb.arm': 1}
+        ];
+      context.setData(dataOf([sb(2, 2 * hour)]));
+      return null;
+    };
+    expect(context.getTreatment('exp_sb'), 1);
+    expect([for (final e in await h.publishExposures(context)) e.id], [0]);
+    final visible = context.getAssignment('exp_sb');
+    expect([visible.id, visible.unitType], [5, unitType]);
+    expect(context.getVariableValue('sb.arm', -1), 1);
+    expect([for (final e in await h.publishExposures(context)) e.id], [5]);
+  });
+
+  test('a hidden switchback-to-unit install deduplicates the fallback',
+      () async {
+    final context = await create([sb(2, hour)]);
+    context.setOverride('exp_sb', 1);
+    h.clock.now = anchor + 10;
+    context.lookup = (_, __) {
+      context.lookup = (_, __) => null;
+      context.setData(dataOf([asUnit(sb(2, hour))]));
+      return null;
+    };
+    expect(context.getTreatment('exp_sb'), 1);
+    expect([for (final e in await h.publishExposures(context)) e.id], [0]);
+    expect(context.getTreatment('exp_sb'), 1);
+    expect(await h.publishExposures(context), isEmpty);
+    context.lookup = null;
+    expect(context.getVariableValue('sb.arm', -1), 1);
+    expect([for (final e in await h.publishExposures(context)) e.id], [1]);
+  });
+
+  test('a temporary unit lookup preserves the exposed pre-anchor slot',
+      () async {
+    h = Harness(now: anchor - 1);
+    final context = await create([sb(2, hour)..fullOnVariant = 1]);
+    final unit = asUnit(sb(2, hour))
+      ..id = 2
+      ..fullOnVariant = 1;
+    expect(context.getTreatment('exp_sb'), 1);
+    expect([for (final e in await h.publishExposures(context)) e.id], [1]);
+    context.lookup = (_, __) => ExperimentVariables()
+      ..data = unit
+      ..variables = [
+        {'sb.arm': 10},
+        {'sb.arm': 11}
+      ];
+    expect(context.getVariableValue('sb.arm', -1), 11);
+    expect([for (final e in await h.publishExposures(context)) e.id], [2]);
+    context.lookup = null;
+    expect(context.getVariableValue('sb.arm', -1), 1);
+    expect(await h.publishExposures(context), isEmpty);
+
+    await h.refreshTo(context, [
+      sb(2, hour)
+        ..id = 3
+        ..fullOnVariant = 1
+    ]);
+    expect(context.getTreatment('exp_sb'), 1);
+    expect([for (final e in await h.publishExposures(context)) e.id], [3]);
   });
 }

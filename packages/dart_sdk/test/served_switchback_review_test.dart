@@ -241,8 +241,7 @@ void main() {
     expect(ContextCounters.servedGridBuilds, 1);
   });
 
-  // The served allow-list is compared in order, with null apart from empty
-  // (Q10): an edit of it rebuilds, an equal copy builds nothing.
+  // Compare allow-list order and distinguish null from empty.
   for (final edit in ['in place', 'reorder', 'null to empty', 'equal copy']) {
     test('a served switchback follows its allow-list ($edit)', () async {
       final h = await make();
