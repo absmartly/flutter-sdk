@@ -7,12 +7,31 @@ import 'support/controlled_publisher.dart';
 
 class _CloseLog implements ContextEventLogger {
   int closes = 0;
+  void Function()? onError;
 
   @override
   void handleEvent(Context context, EventType type, dynamic data) {
     if (type == EventType.close) {
       closes++;
+    } else if (type == EventType.error) {
+      onError?.call();
     }
+  }
+}
+
+// Returns the completer the test gives it, so a test can settle one inside
+// another call.
+class _SyncPublisher implements ContextPublisher {
+  final List<List<String>> sent = [];
+  late Completer<void> Function(int call) onPublish;
+
+  @override
+  Completer<void> publish(Context context, PublishEvent event) {
+    sent.add([
+      for (final exposure in event.exposures) exposure.name,
+      for (final goal in event.goals) goal.name
+    ]);
+    return onPublish(sent.length);
   }
 }
 
@@ -23,7 +42,7 @@ class _NoHttpClient implements HTTPClient {
 
 late _CloseLog _log;
 
-Future<Context> _create(ControlledPublisher publisher) async {
+Future<Context> _create(ContextPublisher publisher) async {
   _log = _CloseLog();
   final sdk = ABSmartly(ABSmartlyConfig.create()
       .setClient(Client.create(
@@ -59,6 +78,29 @@ Future<Context> _create(ControlledPublisher publisher) async {
               {'name': 'A', 'config': null},
               {'name': 'B', 'config': null},
             ],
+          },
+          {
+            'id': 2,
+            'name': 'sb1',
+            'unitType': 'session_id',
+            'iteration': 1,
+            'seedHi': 0,
+            'seedLo': 0,
+            'split': [0.5, 0.5],
+            'trafficSeedHi': 0,
+            'trafficSeedLo': 0,
+            'trafficSplit': [0.0, 1.0],
+            'fullOnVariant': 0,
+            'applications': [],
+            'variants': [
+              {'name': 'A', 'config': null},
+              {'name': 'B', 'config': null},
+            ],
+            'randomizationType': 'switchback',
+            'switchbackClusters': {'session_id': 'city'},
+            'switchbackStartAt': 1577836800000,
+            'switchbackPeriodMs': 3600000,
+            'switchbackDesignType': 'random',
           }
         ]
       }));
@@ -313,6 +355,131 @@ void main() {
       ['first'],
       ['second'],
     ]);
+  });
+
+  for (final failures in [1, 1000]) {
+    test(
+        'an error logger that closes does not send the close again ($failures)',
+        () async {
+      final publisher = await start(() {});
+      final unhandled = <Object>[];
+      Object? error;
+      publisher.onPublish = (call) {
+        if (call == 1) {
+          context.track('second', null);
+          context.close();
+        } else if (call <= 1 + failures) {
+          throw Exception('offline');
+        }
+        return Future<void>.value();
+      };
+      _log.onError = () => context.close();
+      await runZonedGuarded(
+          () => context.publish().then((_) {}, onError: (Object e) {
+                error = e;
+              }),
+          (e, _) => unhandled.add(e));
+      expect('$error', 'Exception: offline');
+      expect(publisher.sent, [
+        ['first'],
+        ['second'],
+      ]);
+      await pumpEventQueue();
+      expect(unhandled, isEmpty);
+      expect(context.isClosing(), isFalse);
+      publisher.onPublish = null;
+      await context.close().timeout(const Duration(seconds: 2));
+      expect(context.isClosed(), isTrue);
+      expect(context.getPendingCount(), 0);
+    });
+  }
+
+  test('a close made below the first one, in another flush, does not deadlock',
+      () async {
+    final older = Completer<void>.sync();
+    final fifth = Completer<void>();
+    final publisher = _SyncPublisher();
+    publisher.onPublish = (call) {
+      switch (call) {
+        case 1:
+          context.getTreatment('sb1');
+          context.setUnit('b', '1');
+          context.track('goal', null);
+          context.publish().catchError((_) {});
+          context.track('n', null);
+          context.close();
+          break;
+        case 2:
+          return older;
+        case 3:
+          // The close's batch delivers the older one, whose flush then sends
+          // its goal here.
+          older.complete();
+          return fifth;
+        case 4:
+          context.close().then((_) => fifth.complete());
+          return fifth;
+      }
+      return Completer<void>()..complete();
+    };
+    context = await _create(publisher);
+    context.setAttribute('city', 'rome');
+    context.track('first', null);
+    await context.publish().timeout(const Duration(seconds: 2));
+    await pumpEventQueue();
+    expect(publisher.sent, [
+      ['first'],
+      ['sb1'],
+      ['n'],
+      ['goal'],
+    ]);
+    expect(context.isClosed(), isTrue);
+  });
+
+  test('an ignored nested close that fails during an app close is handled',
+      () async {
+    final unhandled = <Object>[];
+    final deliveries = <Completer<void>>[];
+    final publisher = _SyncPublisher();
+    publisher.onPublish = (call) {
+      final delivery = Completer<void>();
+      deliveries.add(delivery);
+      if (call == 1) {
+        context.track('x', null);
+        context.publish().catchError((_) {});
+      } else if (call == 3) {
+        // 'x' failed since the app called close(), so this sends it.
+        context.close();
+      }
+      return delivery;
+    };
+    context = await _create(publisher);
+    context.setAttribute('city', 'rome');
+    context.getTreatment('sb1');
+    context.setUnit('b', '1');
+    context.track('goal', null);
+    await runZonedGuarded(() async {
+      context.publish().catchError((_) {});
+      final closing = context.close();
+      deliveries[1].completeError(Exception('x failed'));
+      await pumpEventQueue();
+      deliveries[0].complete();
+      await pumpEventQueue();
+      deliveries[3].completeError(Exception('x failed again'));
+      deliveries[2].complete();
+      await pumpEventQueue();
+      deliveries[4].complete();
+      await closing.timeout(const Duration(seconds: 2));
+    }, (e, _) => unhandled.add(e));
+    expect(unhandled, isEmpty);
+    expect(publisher.sent, [
+      ['sb1'],
+      ['x'],
+      ['goal'],
+      ['x'],
+      ['x'],
+    ]);
+    expect(context.isClosed(), isTrue);
   });
 
   test('a nested close after a failed one sends again', () async {

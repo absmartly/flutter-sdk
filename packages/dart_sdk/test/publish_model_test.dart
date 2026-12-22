@@ -54,6 +54,8 @@ class _Run implements ContextPublisher, ContextEventLogger {
   late final Context context;
   final List<_Batch> batches = [];
   final List<String> problems = [];
+  // Deliveries the publisher may settle inside a later call.
+  final List<void Function()> held = [];
   // Events not delivered yet, in queue order, with the number of units each
   // exposure was served with (null for a goal).
   final Map<String, int?> undelivered = {};
@@ -126,11 +128,16 @@ class _Run implements ContextPublisher, ContextEventLogger {
       batch.out = false;
       throw StateError('thrown');
     }
+    // A batch sent earlier may be delivered during this call.
+    if (random.nextInt(4) == 0 && held.isNotEmpty) {
+      final _Call? outer = publishing;
+      publishing = sender;
+      held.removeAt(0)();
+      publishing = outer;
+    }
     final Completer<void> delivery =
-        mode == 1 ? Completer<void>.sync() : Completer<void>();
-    awaited
-        .then((_) => mode == 2 ? Future<void>.delayed(Duration.zero) : null)
-        .then((_) {
+        mode.isOdd ? Completer<void>.sync() : Completer<void>();
+    void settle() {
       --open;
       batch.out = false;
       if (fails) {
@@ -140,6 +147,21 @@ class _Run implements ContextPublisher, ContextEventLogger {
         batch.names.forEach(undelivered.remove);
         delivery.complete();
       }
+    }
+
+    awaited
+        .then((_) => mode == 2 ? Future<void>.delayed(Duration.zero) : null)
+        .then((_) {
+      if (mode != 3 || !scripted) {
+        settle();
+        return;
+      }
+      held.add(settle);
+      Timer(Duration.zero, () {
+        if (held.remove(settle)) {
+          settle();
+        }
+      });
     });
     return delivery;
   }
@@ -154,7 +176,9 @@ class _Run implements ContextPublisher, ContextEventLogger {
         undelivered[name] = null;
       }
     }
-    if (scripted && depth < 3 && random.nextInt(6) == 0) {
+    if (scripted &&
+        depth < 6 &&
+        random.nextInt(type == EventType.error ? 2 : 6) == 0) {
       ++depth;
       operate();
       --depth;
