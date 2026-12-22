@@ -2,6 +2,7 @@
 // name, each optionally installing data inside its lookup, against a model of
 // which reads expose. No lookup reads the context, so no read is nested.
 import 'dart:async';
+import 'dart:math';
 
 import 'package:absmartly_dart/src/audience_matcher.dart';
 import 'package:absmartly_dart/src/context.dart';
@@ -133,7 +134,8 @@ ExperimentVariables served(Experiment experiment) => ExperimentVariables()
 // - a changed installed definition exposes every decision afresh, but a read
 //   whose own lookup changed it keeps an exposed decision of the unit served;
 // - a name holds the slots of one switchback: reading another definition of it
-//   starts afresh, and so does the replaced one after anything else is read;
+//   starts afresh, and what the replaced one exposed before the change is
+//   exposed again once anything else was read;
 // - an overridden unit decision outlives a change, and serves the name once
 //   nothing is installed, as in 2.x.
 int? switchbackId(Read read, Installed installed) {
@@ -184,8 +186,9 @@ class Model {
   // under, and the slots exposed.
   int? epoch;
   int epochInstall = 0;
-  bool replaced = false;
   final Set<int> slots = {};
+  // Those of [slots] exposed before the installed definition changed.
+  final Set<int> stale = {};
   bool hidden = false;
 
   int? read(Step step) {
@@ -196,7 +199,7 @@ class Model {
     final int? unitBefore = unit;
     if (changed) {
       hidden = false;
-      replaced = true;
+      stale.addAll(slots);
       if (next.kind == Kind.absent) {
         epoch = null;
       }
@@ -205,8 +208,9 @@ class Model {
       }
     }
     final int? definition = switchbackId(step.read, next);
-    if (definition == null && replaced) {
-      epoch = null;
+    if (definition == null) {
+      slots.removeAll(stale);
+      stale.clear();
     }
     final int? kept = timing == Timing.before ? unit : unitBefore;
     switch (step.read) {
@@ -242,8 +246,8 @@ class Model {
         if (epoch != definition || epochInstall != under) {
           epoch = definition;
           epochInstall = under;
-          replaced = false;
           slots.clear();
+          stale.clear();
         }
         return slots.add(slotOf(step.read)) ? definition : null;
     }
@@ -365,6 +369,27 @@ void main() {
     Install.replace,
     Install.flip
   ]);
+  final List<Step> kept = [
+    ...stepsOf([Read.unit, Read.hidden, Read.preAnchor]),
+    ...stepsOf([Read.heldPreAnchor, Read.heldScheduled],
+        [Install.none, Install.replace])
+  ];
+  // Two periods and the pre-anchor slot are all a name holds, so the walks
+  // never evict one.
+  final List<Step> any = stepsOf(Read.values, Install.values);
+  Iterable<List<Step>> walks(int count, int length) sync* {
+    final Random random = Random(36);
+    for (int i = 0; i < count; ++i) {
+      yield [
+        for (int j = 0; j < length; ++j)
+          // Mostly plain reads, so that something is left to deduplicate.
+          random.nextInt(3) == 0
+              ? any[random.nextInt(any.length)]
+              : Step(Read.values[random.nextInt(Read.values.length)])
+      ];
+    }
+  }
+
   // A name that was never a switchback's keeps the one 2.x slot, so the other
   // tables start by serving one under it.
   Iterable<List<Step>> served(Kind kind, Iterable<List<Step>> sequences) sync* {
@@ -396,8 +421,11 @@ void main() {
       'three reads, any install': served(kind, sequences(all, 3)),
       'five reads, no install': served(kind, sequences(reads, 5)),
       if (kind == Kind.switchback)
-        for (final kept in ['kept', 'rebuilt'])
-          'several switchbacks, $kept': sequences(several, 3)
+        for (final source in ['kept', 'rebuilt']) ...{
+          'several switchbacks, $source': sequences(several, 3),
+          'five reads around a replacement, $source': sequences(kept, 5),
+          'long walks, $source': walks(4000, 12),
+        }
       else
         'becoming a switchback': becoming(),
     };

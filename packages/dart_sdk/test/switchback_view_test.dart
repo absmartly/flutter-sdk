@@ -979,4 +979,89 @@ void main() {
       expect(await h.publishExposures(context), isEmpty);
     });
   }
+
+  for (final bool installed in [false, true]) {
+    test(
+        'a switchback served under one name leaves the hidden interval of its '
+        'own name (${installed ? 'installed' : 'absent'})', () async {
+      final context = await create(
+          [if (installed) asUnit(switchback(9, 'exp_other', 2, hour))]);
+      h.clock.now = anchor + 10;
+      final alias = switchback(6, 'exp_other', 2, hour)..fullOnVariant = 1;
+      context.lookup = (name, _) => name == 'exp_other'
+          ? null
+          : (ExperimentVariables()
+            ..data = alias
+            ..variables = ownVariables);
+      final List<List<int>> ids = [];
+      for (final name in [
+        'exp_other',
+        'exp_other',
+        'exp_sb',
+        'exp_other',
+        'exp_other'
+      ]) {
+        context.getTreatment(name);
+        ids.add([for (final e in await h.publishExposures(context)) e.id]);
+      }
+      expect(ids, [
+        [0],
+        [],
+        [6],
+        [],
+        []
+      ]);
+    });
+  }
+
+  test('another name\'s installed switchback has its own overridden decision',
+      () async {
+    final context = await create(
+        [asUnit(sb(2, hour))..id = 5, switchback(6, 'exp_other', 2, hour)]);
+    h.clock.now = anchor + 10;
+    context.setOverride('exp_sb', 1);
+    final List<List<int>> ids = [];
+    for (final name in ['exp_sb', 'exp_other', 'exp_other']) {
+      context.lookup = (_, __) => context.index_[name];
+      context.getTreatment('exp_sb');
+      ids.add([for (final e in await h.publishExposures(context)) e.id]);
+    }
+    expect(ids, [
+      [5],
+      [6],
+      []
+    ]);
+  });
+
+  test('a slot peeked before a replacement and exposed after it stays exposed',
+      () async {
+    final context = await create([sb(2, hour)..fullOnVariant = 1]);
+    h.clock.now = anchor + 10;
+    final ExperimentVariables? kept = context.index_['exp_sb'];
+    expect(context.peekTreatment('exp_sb'), 1);
+    context.setData(dataOf([sb(2, 2 * hour)]));
+    final List<int> counts = [];
+    for (final hidden in [false, true, false]) {
+      context.lookup = hidden ? (_, __) => null : (_, __) => kept;
+      context.getTreatment('exp_sb');
+      counts.add((await h.publishExposures(context)).length);
+    }
+    expect(counts, [1, 1, 0]);
+  });
+
+  test('a slot only peeked before a replacement resolves its cluster afresh',
+      () async {
+    final context = await create([sb(2, hour)]);
+    h.clock.now = anchor + 10;
+    final ExperimentVariables? kept = context.index_['exp_sb'];
+    expect(context.peekTreatment('exp_sb'), draw(clusterKey, 0, 2));
+    context.setData(dataOf([sb(2, 2 * hour)]));
+    context.lookup = (_, __) => null;
+    context.getTreatment('exp_sb');
+    final String moved = [for (int i = 0; i < 20; ++i) 'store-$i']
+        .firstWhere((key) => draw(key, 0, 2) != draw(clusterKey, 0, 2));
+    context.setAttribute(clusterPath, moved);
+    context.lookup = (_, __) => kept;
+    expect(context.getTreatment('exp_sb'), draw(moved, 0, 2));
+  });
 }

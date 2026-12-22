@@ -1246,6 +1246,45 @@ class Context {
     }
   }
 
+  // Records the slots exposed before the installed definition changed.
+  void _markReplaced(final String experimentName) {
+    final _SwitchbackEpoch? epoch = _switchbackEpochs[experimentName];
+    if (epoch == null) {
+      return;
+    }
+    epoch.replaced = true;
+    for (final int? period in [null, ...epoch.periods]) {
+      final Assignment? slot = assignmentCache_[period == null
+          ? _unscheduledCacheKey(experimentName)
+          : _switchbackCacheKey(experimentName, period)];
+      if (slot != null && slot.exposed) {
+        epoch.exposedBefore.add(slot);
+      }
+    }
+  }
+
+  // Drops every slot but those first exposed since the replacement.
+  @pragma('vm:never-inline')
+  void _dropReplacedSlots(final String experimentName) {
+    final _SwitchbackEpoch epoch = _switchbackEpochs[experimentName]!;
+    final String unscheduled = _unscheduledCacheKey(experimentName);
+    bool keeps(final Assignment? slot) =>
+        slot != null && slot.exposed && !epoch.exposedBefore.contains(slot);
+    if (!keeps(assignmentCache_[unscheduled])) {
+      assignmentCache_.remove(unscheduled);
+    }
+    epoch.periods.removeWhere((period) {
+      final String key = _switchbackCacheKey(experimentName, period);
+      final bool drop = !keeps(assignmentCache_[key]);
+      if (drop) {
+        assignmentCache_.remove(key);
+      }
+      return drop;
+    });
+    epoch.replaced = false;
+    epoch.exposedBefore.clear();
+  }
+
   static String _switchbackCacheKey(
           final String experimentName, final int periodIndex) =>
       '$experimentName$_switchbackKeySeparator$periodIndex';
@@ -1732,10 +1771,9 @@ class Context {
           experiment != null && experiment._switchback;
       final bool servesInstalled =
           servesSwitchback && identical(experiment._grid, current?._grid);
-      // Installing or serving a switchback separated its own name's slots.
-      if (servesSwitchback &&
-          !servesInstalled &&
-          experiment.data.name != experimentName) {
+      // Installing a switchback separated its slots; serving one does it here,
+      // for the name read, which need not be the definition's.
+      if (servesSwitchback && !servesInstalled) {
         _separateSlots(experimentName);
       }
       final bool separateSlots =
@@ -1743,7 +1781,7 @@ class Context {
       if (separateSlots &&
           !servesSwitchback &&
           _switchbackEpochs[experimentName]?.replaced == true) {
-        _dropSwitchbackEpoch(experimentName);
+        _dropReplacedSlots(experimentName);
       }
       if (experiment != null) {
         // A visible read ends the hidden interval, whichever slot serves it.
@@ -1899,7 +1937,6 @@ class Context {
       served = held;
     } else {
       ContextCounters.servedGridBuilds++;
-      _separateSlots(data.name);
       final _SwitchbackGrid grid = _SwitchbackGrid(data);
       final ExperimentVariables built = ExperimentVariables()
         ..data = data
@@ -2716,6 +2753,9 @@ class Context {
 
       // What was served under a name belongs to its installed definition, or
       // to the absence of one: an equivalent install keeps it all.
+      _servedSwitchbacks.removeWhere((name, _) =>
+          previousIndex[name]?._switchbackGeneration !=
+          index[name]?._switchbackGeneration);
       final Set<String> unchanged = {};
       for (final String name in _switchbackNames) {
         if (previousIndex[name]?._switchbackGeneration ==
@@ -2724,11 +2764,11 @@ class Context {
           continue;
         }
         _hiddenFallbacks.remove(name);
-        _servedSwitchbacks.remove(name);
         // The lookup making this install may still return the replaced
-        // switchback, so its slots last until something else is read.
+        // switchback, so its slots last until something else is read. Those
+        // first exposed after the change stay.
         if (index.containsKey(name)) {
-          _switchbackEpochs[name]?.replaced = true;
+          _markReplaced(name);
         } else {
           _dropSwitchbackEpoch(name);
         }
@@ -3237,6 +3277,8 @@ class _SwitchbackEpoch {
   final int generation;
   // Whether the installed definition changed since.
   bool replaced = false;
+  // The slots already exposed when it did.
+  final Set<Assignment> exposedBefore = Set.identity();
   // Sorted ascending; at most _switchbackRetainedPeriods entries.
   final List<int> periods = [];
 }
