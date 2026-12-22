@@ -626,7 +626,8 @@ class Context {
     // put back meanwhile, have been delivered, and fails if one of them fails.
     // Its future may be ignored: a failure then raises no unhandled error
     // (Java's CompletableFuture contract).
-    final Future<void>? queued = _running == null ? null : _sendQueued();
+    final List<Future<void>>? around = _running?.nested;
+    final Future<void>? queued = around == null ? null : _sendQueued(around);
     queued?.then((_) {}, onError: (_) {});
 
     if (starts) {
@@ -666,42 +667,59 @@ class Context {
     return queued ?? closing.future;
   }
 
-  Future<void> _sendQueued() =>
-      _flushBatch().then((_) => _pendingCount > 0 ? _sendQueued() : null);
+  Future<void> _sendQueued(final List<Future<void>> around) =>
+      _sendNested(around)
+          .then((_) => _pendingCount > 0 ? _sendQueued(around) : null);
 
   // Outside the publisher, waits for every batch already sent, then sends what
   // is queued, including a failed batch's events (JS context.ts _flushPromise).
-  // It also waits for the batches the publisher sent from its callback
-  // meanwhile, and fails if one of them failed; their events stay queued for the
-  // next call. Inside the publisher, sends at once, since the pending publish
-  // may itself wait for this one.
+  // It also waits for every batch the publisher sent from its callback
+  // meanwhile, and fails if one failed; their events stay queued for the next
+  // call. Inside the publisher, sends at once, since the pending publish may
+  // itself wait for this one.
   Future<void> _flush() {
     _clearTimeout();
-    if (_running != null) {
-      return _flushBatch();
+    final List<Future<void>>? around = _running?.nested;
+    if (around != null) {
+      return _sendNested(around);
     }
     if (_inFlightFlushes.isNotEmpty) {
       return _batchesSettled().then((_) => _flush());
     }
-    final List<Future<void>> nested = [];
-    return _flushBatch(nested).then((_) => _delivered(nested, 0));
+    final List<Future<void>> calls = [];
+    calls.insert(0, _flushBatch(calls));
+    return _allDelivered(calls);
   }
 
-  // Completes once the flushes in [nested] from index [from] on, and those they
-  // add, are delivered; fails with the error of one that failed.
-  static Future<void>? _delivered(
-          final List<Future<void>> nested, final int from) =>
-      nested.length == from
-          ? null
-          : Future.wait(nested.sublist(from))
-              .then((sent) => _delivered(nested, from + sent.length));
+  // Sends what is queued for a call made inside the publisher. [around] holds
+  // the flushes of the call that is running the publisher, which waits for
+  // this one too.
+  Future<void> _sendNested(final List<Future<void>> around) {
+    final Future<void> future = _flushBatch(around);
+    around.add(future);
+    return future;
+  }
+
+  // Waits for all [flushes], those added meanwhile included, then fails with
+  // the first error.
+  static Future<void> _allDelivered(final List<Future<void>> flushes) async {
+    Object? error;
+    for (int i = 0; i < flushes.length; ++i) {
+      await flushes[i].then((_) {}, onError: (e) {
+        error ??= e;
+      });
+    }
+    if (error != null) {
+      throw error!;
+    }
+  }
 
   Future<void> _batchesSettled() => Future.wait(List.of(_inFlightFlushes)
       .map((batch) => batch.then((_) {}, onError: (_) {})));
 
-  // [nested] collects the flushes started inside the publisher while this one
-  // runs; one started there itself adds to the list of the flush around it.
-  Future<void> _flushBatch([List<Future<void>>? nested]) {
+  // [calls] collects the flushes started inside the publisher while this one
+  // runs.
+  Future<void> _flushBatch(final List<Future<void>> calls) {
     if (_pendingCount == 0) {
       return Future.value();
     }
@@ -719,10 +737,6 @@ class Context {
     // Recorded before the publisher runs: an error logger that retries from
     // a failure then waits for this flush, and close() waits for the retry.
     final Future<void> future = result.future;
-    final List<Future<void>> calls = nested ?? _running?.nested ?? [];
-    if (_running != null) {
-      calls.add(future);
-    }
     _inFlightFlushes.add(future);
     future
         .then((_) {}, onError: (_) {})

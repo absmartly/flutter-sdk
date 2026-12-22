@@ -13,13 +13,30 @@ const int experiments = 24;
 
 // One batch handed to the publisher, by event name.
 class _Batch {
-  _Batch(this.names, this.units, this.current);
+  _Batch(this.sender, this.names, this.units, this.current);
 
+  final _Call sender;
   final List<String> names;
   final int units;
   // The number of units the context had when it was handed over.
   final int current;
   bool delivered = false;
+  bool out = true;
+}
+
+// A publish() or close() call. Its zone tells which call a batch is sent for.
+class _Call {
+  _Call(this.around);
+
+  // The call whose publisher callback made this one.
+  final _Call? around;
+  bool settled = false;
+
+  Iterable<_Call> get chain sync* {
+    for (_Call? call = this; call != null; call = call.around) {
+      yield call;
+    }
+  }
 }
 
 class _Run implements ContextPublisher, ContextEventLogger {
@@ -33,9 +50,11 @@ class _Run implements ContextPublisher, ContextEventLogger {
   // Events not delivered yet, in queue order, with the number of units each
   // exposure was served with (null for a goal).
   final Map<String, int?> undelivered = {};
-  // Per event, the publish() and close() calls that may send it: those running
-  // when it was queued or made since. Each may send it once.
-  final Map<String, int> chances = {};
+  // Per event, the calls it was sent for: the one that sent it, and those whose
+  // publisher callback made that one.
+  final Map<String, Set<_Call>> senders = {};
+  int inPublisher = 0;
+  // The calls not settled yet.
   int running = 0;
   final List<Future<void>> settling = [];
   int names = 0;
@@ -49,21 +68,28 @@ class _Run implements ContextPublisher, ContextEventLogger {
 
   @override
   Completer<void> publish(Context context, PublishEvent event) {
-    final _Batch batch = _Batch([
-      for (final exposure in event.exposures) exposure.name,
-      for (final goal in event.goals) goal.name
-    ], event.units.length, units);
+    final _Call sender = Zone.current[_Call] as _Call;
+    final _Batch batch = _Batch(
+        sender,
+        [
+          for (final exposure in event.exposures) exposure.name,
+          for (final goal in event.goals) goal.name
+        ],
+        event.units.length,
+        units);
     for (final String name in batch.names) {
-      final int sent = batches.where((b) => b.names.contains(name)).length;
       if (!undelivered.containsKey(name)) {
         problems.add('$name is sent after its delivery');
-      } else if (sent >= chances[name]!) {
+      } else if (senders[name]?.contains(sender) == true) {
         problems.add('$name is resent by the same call');
       }
       final int? served = undelivered[name];
       if (served != null && served != batch.units) {
         problems.add('$name: $served units, sent with ${batch.units}');
       }
+    }
+    for (final String name in batch.names) {
+      (senders[name] ??= {}).addAll(sender.chain);
     }
     batches.add(batch);
     ++open;
@@ -72,17 +98,20 @@ class _Run implements ContextPublisher, ContextEventLogger {
     Future<void> awaited = Future<void>.value();
     if (scripted && depth < 3) {
       ++depth;
+      ++inPublisher;
       for (int i = random.nextInt(4); i > 0; --i) {
         final Future<void>? call = operate();
         if (call != null && random.nextBool()) {
           awaited = Future.wait([awaited, call.catchError((_) {})]);
         }
       }
+      --inPublisher;
       --depth;
     }
     failed = failed || fails;
     if (fails && mode == 0) {
       --open;
+      batch.out = false;
       throw StateError('thrown');
     }
     final Completer<void> delivery =
@@ -91,6 +120,7 @@ class _Run implements ContextPublisher, ContextEventLogger {
         .then((_) => mode == 2 ? Future<void>.delayed(Duration.zero) : null)
         .then((_) {
       --open;
+      batch.out = false;
       if (fails) {
         delivery.completeError(StateError('failed'));
       } else {
@@ -144,13 +174,11 @@ class _Run implements ContextPublisher, ContextEventLogger {
     if (kind < 3) {
       final String name = 'g${names++}';
       undelivered[name] = null;
-      chances[name] = running;
       context.track(name, null);
     } else if (kind < 6) {
       if (names < experiments) {
         final String name = 'e${names++}';
         undelivered[name] = units;
-        chances[name] = running;
         context.getTreatment(name);
       }
     } else if (kind == 6) {
@@ -171,10 +199,20 @@ class _Run implements ContextPublisher, ContextEventLogger {
     final bool byApp = depth == 0;
     final Map<String, int?> queued = Map.of(undelivered);
     final int from = batches.length;
-    chances.updateAll((_, calls) => calls + 1);
     ++running;
+    final bool nested = inPublisher > 0;
+    final _Call call = _Call(nested ? Zone.current[_Call] as _Call : null);
     void check(final bool succeeded) {
       --running;
+      call.settled = true;
+      // A close() the publisher made goes on by itself once it has settled.
+      if (!nested &&
+          batches.any((b) =>
+              b.out &&
+              b.sender.chain.contains(call) &&
+              (b.sender == call || !b.sender.settled))) {
+        problems.add('a call settled with a batch still out');
+      }
       if (succeeded && byApp) {
         final Iterable<String> left =
             queued.keys.where(undelivered.containsKey);
@@ -212,7 +250,7 @@ class _Run implements ContextPublisher, ContextEventLogger {
       }
     }
 
-    final Future<void> future = start();
+    final Future<void> future = runZoned(start, zoneValues: {_Call: call});
     settling.add(future.then((_) => check(true), onError: (_) => check(false)));
     return future;
   }

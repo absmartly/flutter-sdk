@@ -188,6 +188,71 @@ void main() {
     expect(context.getPendingCount(), 1);
   });
 
+  test('an app-side publish that fails waits for its nested batches first',
+      () async {
+    final publisher = await start(publishSecond);
+    var settled = false;
+    final failure = Exception('own batch failed');
+    final publishing = expectLater(
+        context.publish().whenComplete(() => settled = true),
+        throwsA(same(failure)));
+    publisher.deliveries[0].completeError(failure);
+    await Future<void>.delayed(Duration.zero);
+    expect(settled, isFalse);
+    publisher.deliveries[1].complete();
+    await publishing;
+    expect(context.getPendingCount(), 1);
+  });
+
+  for (final fails in [false, true]) {
+    test(
+        'an app-side publish waits for a later batch of a nested close '
+        '(${fails ? 'failing' : 'delivered'})', () async {
+      final publisher = await start(() {}, held: 4);
+      final unhandled = <Object>[];
+      Object? error;
+      var settled = false;
+      publisher.onPublish = (call) {
+        if (call == 1) {
+          // Fails before the close, which sends it again after its own batch.
+          context.track('x', null);
+          context.publish().catchError((_) {});
+          context.track('second', null);
+          context.close();
+        }
+        return call == 1
+            ? Future<void>.value()
+            : call == 2
+                ? Future<void>.error(Exception('x failed'))
+                : null;
+      };
+      await runZonedGuarded(() async {
+        final publishing = context.publish().then((_) {}, onError: (Object e) {
+          error = e;
+        }).whenComplete(() => settled = true);
+        await Future<void>.delayed(Duration.zero);
+        publisher.deliveries[2].complete();
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+        expect(publisher.sent, [
+          ['first'],
+          ['x'],
+          ['second'],
+          ['x'],
+        ]);
+        expect(settled, isFalse);
+        fails
+            ? publisher.deliveries[3].completeError(Exception('x again'))
+            : publisher.deliveries[3].complete();
+        await publishing;
+      }, (e, _) => unhandled.add(e));
+      expect('$error', 'Exception: x failed');
+      expect(unhandled, isEmpty);
+      await pumpEventQueue();
+      expect(context.isClosed(), !fails);
+      expect(context.getPendingCount(), fails ? 1 : 0);
+    });
+  }
+
   test('an app-side publish succeeds when its nested batches are delivered',
       () async {
     final publisher = await start(() {}, held: 0);
@@ -453,6 +518,36 @@ void main() {
     expect(publisher.sent, [
       ['first'],
     ]);
+  });
+
+  test('an ignored close that joins another leaves no unhandled error',
+      () async {
+    final unhandled = <Object>[];
+    final publisher = ControlledPublisher();
+    publisher.onPublish = (call) {
+      if (call == 1) {
+        context.track('second', null);
+        // The first one's batch fails at once, so the second one sends it.
+        context.close();
+        context.close();
+      } else if (call == 2) {
+        throw Exception('thrown');
+      }
+      return call == 3 ? Future<void>.error(Exception('failed')) : null;
+    };
+    context = await _create(publisher);
+    context.track('first', null);
+    runZonedGuarded(() => context.publish().catchError((_) {}),
+        (error, _) => unhandled.add(error));
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(publisher.sent, [
+      ['first'],
+      ['second'],
+      ['second'],
+    ]);
+    expect(unhandled, isEmpty);
+    expect(context.isClosed(), isFalse);
+    expect(context.getPendingCount(), 1);
   });
 
   test('a publisher may await its own close during an app-side close',
