@@ -137,7 +137,7 @@ void main() {
     if (withSession) {
       config.setUnit('session_id', sessionId);
     }
-    return Context.create(
+    return createClientContext(
         clock,
         config,
         Completer<ContextData>()..complete(data),

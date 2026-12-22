@@ -24,7 +24,7 @@ class ABSmartly {
         _client = config.getClient();
 
   Context createContext(ContextConfig config) {
-    return Context.create(
+    return createClientContext(
         Clock.systemUTC(),
         config,
         _contextDataProvider.getContextData(),
@@ -38,7 +38,7 @@ class ABSmartly {
   }
 
   Context createContextWith(ContextConfig config, ContextData data) {
-    return Context.create(
+    return createClientContext(
         Clock.systemUTC(),
         config,
         Completer<ContextData>()..complete(data),

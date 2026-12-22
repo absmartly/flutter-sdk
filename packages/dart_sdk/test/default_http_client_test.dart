@@ -17,10 +17,8 @@ void main() {
 
     setUp(() {
       mockHttpClient = MockClient();
-      client = DefaultHTTPClient.create(
-        DefaultHTTPClientConfig(),
-        httpClient: mockHttpClient,
-      );
+      client =
+          defaultHTTPClientForTest(DefaultHTTPClientConfig(), mockHttpClient);
     });
 
     test('GET request returns successful response', () async {
@@ -239,10 +237,8 @@ void main() {
 
     test('stops retrying after max retries', () async {
       final config = DefaultHTTPClientConfig()..setMaxRetries(3);
-      final clientWithRetries = DefaultHTTPClient.create(
-        config,
-        httpClient: mockHttpClient,
-      );
+      final clientWithRetries =
+          defaultHTTPClientForTest(config, mockHttpClient);
 
       when(mockHttpClient.get(
         any,
@@ -285,10 +281,8 @@ void main() {
 
     test('throws after max retries on connection error', () async {
       final config = DefaultHTTPClientConfig()..setMaxRetries(2);
-      final clientWithRetries = DefaultHTTPClient.create(
-        config,
-        httpClient: mockHttpClient,
-      );
+      final clientWithRetries =
+          defaultHTTPClientForTest(config, mockHttpClient);
 
       when(mockHttpClient.get(
         any,

@@ -11,9 +11,8 @@ import 'default_http_client_config.dart';
 const int _minRetryInterval = 5;
 
 class DefaultHTTPClient implements HTTPClient {
-  factory DefaultHTTPClient.create(final DefaultHTTPClientConfig config,
-      {http.Client? httpClient}) {
-    return DefaultHTTPClient(config, httpClient: httpClient);
+  factory DefaultHTTPClient.create(final DefaultHTTPClientConfig config) {
+    return DefaultHTTPClient(config);
   }
 
   late int _retryInterval;
@@ -21,7 +20,9 @@ class DefaultHTTPClient implements HTTPClient {
 
   late http.Client _client;
 
-  DefaultHTTPClient(DefaultHTTPClientConfig config, {http.Client? httpClient}) {
+  DefaultHTTPClient(DefaultHTTPClientConfig config) : this._(config, null);
+
+  DefaultHTTPClient._(DefaultHTTPClientConfig config, http.Client? httpClient) {
     _client = httpClient ??
         http_io.IOClient(HttpClient()
           ..maxConnectionsPerHost = 20
@@ -174,3 +175,9 @@ class _DefaultResponse implements Response {
     return statusMessage;
   }
 }
+
+/// Test seam: a client sending through [httpClient]. Not exported from the
+/// package.
+DefaultHTTPClient defaultHTTPClientForTest(
+        DefaultHTTPClientConfig config, http.Client httpClient) =>
+    DefaultHTTPClient._(config, httpClient);

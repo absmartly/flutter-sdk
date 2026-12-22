@@ -18,7 +18,7 @@ export 'src/default_context_data_provider.dart';
 export 'src/default_context_data_serializer.dart';
 export 'src/default_context_event_handler.dart';
 export 'src/default_context_event_serializer.dart';
-export 'src/default_http_client.dart';
+export 'src/default_http_client.dart' show DefaultHTTPClient;
 export 'src/default_http_client_config.dart';
 export 'src/default_variable_parser.dart';
 export 'src/http_client.dart';

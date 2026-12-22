@@ -216,7 +216,7 @@ class Harness {
     config.setUnitValues(units ?? {unitType: uid});
     final Context context = subclass != null
         ? subclass(clock, config, data, dataProvider, publisher, capture)
-        : Context.create(
+        : createClientContext(
             clock,
             config,
             Completer<ContextData>()..complete(data),

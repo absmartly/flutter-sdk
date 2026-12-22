@@ -48,9 +48,13 @@ flutter pub get
 dart pub get
 ```
 
+### Upgrading from 2.x
+
+3.0 removes the members that the Java and JavaScript SDKs do not have, such as `Context.getExperiment` and the fields ending in `_`, and `Context` can no longer be extended. Code that uses only the APIs in this README keeps compiling. [MIGRATING.md](MIGRATING.md) lists every removed member with its replacement, and the [CHANGELOG](CHANGELOG.md) the behaviour changes.
+
 ### Upgrading from 2.1
 
-2.2.0 keeps the 2.1 API: code written for `absmartly_sdk` 2.1 compiles unchanged, including deep imports such as `package:absmartly_sdk/context.dart`; `absmartly_sdk.dart` exports the same names as in 2.1. New code imports `package:absmartly_sdk/absmartly.dart`, which exports the whole API (`ClientConfig`, `ContextConfig`, `Treatment`, …). A few observable behaviours follow the cross-SDK contract now; see the [CHANGELOG](CHANGELOG.md) under **Changed** for who is affected (the versioned `X-Agent`, `ruleOverride` in exposures, `application`/`environment` in audiences, headers on the context fetch, audience re-evaluation after `setAttribute`).
+Read the 3.0 changes above first. 2.2.0 kept the 2.1 API and its import paths. New code imports `package:absmartly_sdk/absmartly.dart`, which exports the whole API (`ClientConfig`, `ContextConfig`, `Treatment`, …). Since 2.2.0 a few observable behaviours follow the cross-SDK contract; see the [CHANGELOG](CHANGELOG.md) under **Changed** for who is affected (the versioned `X-Agent`, `ruleOverride` in exposures, `application`/`environment` in audiences, headers on the context fetch, audience re-evaluation after `setAttribute`).
 
 **Flutter Web:** 2.2.0 assigns web units the same variants as native apps and the other ABsmartly SDKs (numeric UIDs above 2^53 can still differ because the web rounds them through a double; see the CHANGELOG). 2.1 computed a different variant for most units on the web, so most existing web users move to a new variant once and are exposed again. See **Breaking for Flutter Web** in the [CHANGELOG](CHANGELOG.md).
 
@@ -217,7 +221,7 @@ await context.refresh();
 
 You can add additional units to a context by calling the `setUnit()` or `setUnits()` methods. These methods may be used, for example, when a user logs in to your application and you want to use the new unit type in the context.
 
-Please note, you cannot override an already set unit type as that would be a change of identity and would throw an exception. In this case, you must create a new context instead. The `setUnit()` and `setUnits()` methods can be called before the context is ready. A unit linked by a switchback experiment's cluster map must be set before that experiment is first read; see the caller constraint under **Switchback Experiments**.
+Please note, you cannot override an already set unit type as that would be a change of identity and would throw an exception. In this case, you must create a new context instead. The `setUnit()` and `setUnits()` methods can be called before the context is ready. A unit linked by a switchback experiment's cluster map can be added later too; see **Units added later** under **Switchback Experiments**.
 
 ```dart
 context.setUnit("db_user_id", "1000013");
@@ -312,7 +316,7 @@ A switchback experiment (`randomizationType: "switchback"` in the context payloa
 - **Caller constraint:** set a switchback's cluster attributes before the first read of the experiment and keep them stable, and keep the device clock monotonic within a period. The Collector re-reads the cluster from the attributes in the publish request, at the exposure's time, so a cluster attribute changed during a period, or a clock that goes back to before the cluster was read, can leave an exposure the Collector records under another cluster or does not record at all.
 - **Units added later:** a unit added with `setUnit` after a switchback was read (for example a `user_id` set at login) does not change or drop that period's exposure. The exposure is published first, in its own batch with the units it was served with, on the first publish and on a retry; the other events follow with the current units. That `publish()` calls the publisher, and logs `publish`, once per batch, and a batch that fails holds back the ones after it. The period keeps its variant, and the new unit counts from the next period. If the switchback was read before any of its linked units was set, it is resolved again once one is.
 - The serving unit's UID is hashed for the traffic draw and a `split` rule like any unit UID, so the numeric-UID caveat under **Flutter Web** above applies: pass an integer UID above 2^53 as a string when it must bucket the same in every SDK.
-- **Re-entrant reads from app callbacks:** a read your code makes while the SDK is still running another one (from an event logger, or from a custom audience deserializer) is served, but the read that follows it has no consistency guarantee: it may or may not queue an exposure, but never exposes a decision already exposed again.
+- **Re-entrant reads from app callbacks:** a read your code makes while the SDK is still running another one (from an event logger, or from a custom audience deserializer) is served, but the read that follows it has no consistency guarantee: it may or may not queue an exposure, and a unit experiment may be exposed twice.
 - Exposures and the publish payload have no new fields. Attributes are published with their timestamps as before, because the Collector re-reads the cluster from them.
 
 The switchback fields are available on `Experiment` (`randomizationType`, `switchbackClusters`, `switchbackStartAt`, `switchbackPeriodMs`, ...). Releases before this one ignore them and serve a switchback experiment as a sticky unit experiment, so upgrade every SDK that serves switchback experiments.

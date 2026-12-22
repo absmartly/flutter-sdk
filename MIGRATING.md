@@ -9,6 +9,7 @@ See the [changelog](CHANGELOG.md) for the behaviour changes in 3.0, switchback e
 | 2.x | 3.0 |
 | --- | --- |
 | `Context(clock, config, ...)` | `Context.create(clock, config, ...)`, or `ABSmartly.createContext` / `createContextWith` |
+| `Context.create(..., application: ..., environment: ...)`: these two parameters | `ABSmartly.createContext` or `createContextWith`, which take them from `ClientConfig` |
 | `class MyContext extends Context` | Not supported. Wrap a context, or implement `Context` for a test fake |
 | `class MyContext implements Context` | Still supported. Remove the members listed below |
 
@@ -61,6 +62,7 @@ The classes `Assignment` and `ExperimentVariables` are no longer exported. Read 
 | `DefaultHTTPClientConfig`: `connectTimeout_`, `connectionKeepAlive_`, `connectionRequestTimeout_`, `maxRetries_`, `retryInterval_`, `httpVersionPolicy_` | Its getters and setters |
 | `DefaultContextDataProvider.client_`, `DefaultContextPublisher.client_` | Keep the `Client` you pass in |
 | `DefaultHTTPClient`: `client`, `maxRetries`, `retryInterval`, `makeRequest`, `parseHttpResponse`; `minRetryInterval` | `DefaultHTTPClientConfig`, and `get`, `put` and `post` |
+| `DefaultHTTPClient(config, httpClient: ...)` and `.create(config, httpClient: ...)`: the `httpClient` parameter | Implement `HTTPClient` and pass it to `Client.create` |
 | `DefaultResponse` | Implement `Response` |
 
 ## Deep imports of `absmartly_sdk`

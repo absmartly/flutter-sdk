@@ -39,11 +39,9 @@ class Context {
       final ContextPublisher eventHandler,
       final VariableParser variableParser,
       AudienceMatcher audienceMatcher,
-      ContextEventLogger? eventLogger,
-      {String? application,
-      String? environment}) {
+      ContextEventLogger? eventLogger) {
     return Context._(clock, config, dataFuture, dataProvider, eventHandler,
-        variableParser, audienceMatcher, eventLogger, application, environment);
+        variableParser, audienceMatcher, eventLogger, null, null);
   }
 
   // Private, as in java-sdk: contexts are created through [Context.create], so
@@ -864,21 +862,11 @@ class Context {
     return null;
   }
 
+  // Units are only ever added, and a set UID never changes, so two readings of
+  // them differ exactly when their numbers of units do.
   static bool _sameUnits(
-      final List<SwitchbackUnit> a, final List<SwitchbackUnit> b) {
-    if (identical(a, b)) {
-      return true;
-    }
-    if (a.length != b.length) {
-      return false;
-    }
-    for (int i = 0; i < a.length; ++i) {
-      if (a[i].type != b[i].type || a[i].uid != b[i].uid) {
-        return false;
-      }
-    }
-    return true;
-  }
+          final List<SwitchbackUnit> a, final List<SwitchbackUnit> b) =>
+      a.length == b.length;
 
   void _checkNotClosed() {
     if (_closed) {
@@ -2074,6 +2062,22 @@ class Context {
   Timer? _timeout;
   Timer? _refreshTimer;
 }
+
+/// [Context.create] for a client's [application] and [environment], which
+/// audiences and assignment rules read. Not exported from the package.
+Context createClientContext(
+        final Clock clock,
+        final ContextConfig config,
+        final Completer<ContextData> dataFuture,
+        final ContextDataProvider dataProvider,
+        final ContextPublisher eventHandler,
+        final VariableParser variableParser,
+        final AudienceMatcher audienceMatcher,
+        final ContextEventLogger? eventLogger,
+        {final String? application,
+        final String? environment}) =>
+    Context._(clock, config, dataFuture, dataProvider, eventHandler,
+        variableParser, audienceMatcher, eventLogger, application, environment);
 
 // The contexts [Context.create] made, as opposed to an app's own class that
 // implements [Context] (a fake, say), which has none of the private members.

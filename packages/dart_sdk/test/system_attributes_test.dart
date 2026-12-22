@@ -79,7 +79,7 @@ void main() {
         config.setAttributes(attributes);
       }
       final completer = Completer<ContextData>()..complete(data ?? systemData);
-      return Context.create(clock, config, completer, dataProvider,
+      return createClientContext(clock, config, completer, dataProvider,
           eventHandler, variableParser, audienceMatcher, eventLogger,
           application: application, environment: environment);
     }
