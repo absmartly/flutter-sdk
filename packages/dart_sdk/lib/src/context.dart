@@ -494,10 +494,13 @@ class Context {
     if (served == null || served.readAt >= resolvedAt || entry == null) {
       return resolvedAt;
     }
-    if (_resolveSwitchbackServing(entry, resolvedAt).servesSameAs(served)) {
+    // Published with the units it was served with, whatever was set since.
+    if (_resolveSwitchbackServing(entry, resolvedAt, served.units)
+        .servesSameAs(served)) {
       return resolvedAt;
     }
-    return _resolveSwitchbackServing(entry, served.readAt).servesSameAs(served)
+    return _resolveSwitchbackServing(entry, served.readAt, served.units)
+            .servesSameAs(served)
         ? served.readAt
         : resolvedAt;
   }
@@ -534,6 +537,12 @@ class Context {
           audienceMismatch: assignment.audienceMismatch,
           ruleOverride: assignment._ruleOverride);
 
+      final SwitchbackServing? serving = assignment._switchbackServing;
+      // Without a linked unit there is nothing to protect: a unit set since is
+      // what lets the Collector record the exposure.
+      if (serving != null && serving.status != SwitchbackStatus.absent) {
+        _servedUnits[exposure] = serving.units;
+      }
       _queue(exposure);
     }
   }
@@ -934,19 +943,9 @@ class Context {
       return Future.value();
     }
 
-    // Snapshot and drain the queue before the async publish, so events
-    // queued while it is in flight are not resent and a failed batch can be
-    // put back in front of them.
-    final List<Exposure> exposures = List.of(exposures_);
-    final List<GoalAchievement> achievements = List.of(achievements_);
-    final int eventCount = pendingCount_;
-    exposures_.clear();
-    achievements_.clear();
-    pendingCount_ = 0;
-
     final Completer<void> result = Completer<void>();
     // Recorded before the publisher runs: an error logger that retries from
-    // restore() then waits for this flush, and close() waits for the retry.
+    // a failure then waits for this flush, and close() waits for the retry.
     final Future<void> future = result.future;
     final bool nested = _publisherRunning;
     if (nested) {
@@ -956,6 +955,68 @@ class Context {
     future
         .then((_) {}, onError: (_) {})
         .whenComplete(() => _inFlightFlushes.remove(future));
+
+    _sendNext(result, nested, null, 0);
+    return future;
+  }
+
+  // Sends one batch of a flush, then the next once it is delivered. A
+  // switchback exposure whose serving was read before a unit was added goes
+  // first, with the units of that read, one batch per set of units in queue
+  // order; everything else follows with the current units. The Collector
+  // resolves the serving unit again from a publish's units, so a unit added
+  // since could make it drop the exposure or record it under another unit
+  // (php-sdk Context::publishEarlierSwitchbackUnits). A batch that fails is
+  // put back and holds back the rest.
+  //
+  // [planned] holds the exposures queued when the current pass started. Those
+  // a callback queues that need a batch of their own get one more pass; after
+  // that the queue waits for the next flush, so a callback that queues one on
+  // every send cannot keep a flush running.
+  void _sendNext(final Completer<void> result, final bool nested,
+      Set<Exposure>? planned, int pass) {
+    List<SwitchbackUnit>? served;
+    if (_servedUnitsDiffer(null) != null) {
+      planned ??= Set.identity()..addAll(exposures_);
+      served = _servedUnitsDiffer(planned);
+      if (served == null) {
+        if (++pass == _switchbackPublishPasses) {
+          result.complete();
+          return;
+        }
+        planned = Set.identity()..addAll(exposures_);
+        served = _servedUnitsDiffer(planned);
+      }
+    } else if (pendingCount_ == 0) {
+      result.complete();
+      return;
+    }
+
+    // Drain the batch from the queue before the async publish, so events
+    // queued while it is in flight are not resent and a failed batch can be
+    // put back in front of them.
+    final List<Exposure> exposures;
+    final List<GoalAchievement> achievements;
+    if (served == null) {
+      exposures = List.of(exposures_);
+      achievements = List.of(achievements_);
+      exposures_.clear();
+      achievements_.clear();
+    } else {
+      final List<SwitchbackUnit> units = served;
+      bool sent(final Exposure exposure) {
+        final List<SwitchbackUnit>? own = _servedUnits[exposure];
+        return own != null &&
+            planned!.contains(exposure) &&
+            _sameUnits(own, units);
+      }
+
+      exposures = exposures_.where(sent).toList();
+      achievements = [];
+      exposures_.removeWhere(sent);
+    }
+    final int eventCount = exposures.length + achievements.length;
+    pendingCount_ -= eventCount;
 
     void restore(dynamic error) {
       if (nested) {
@@ -971,11 +1032,11 @@ class Context {
 
     try {
       final List<Unit> units = [];
-      for (var entry in units_.entries) {
+      for (final SwitchbackUnit unit in served ?? _currentUnits()) {
         units.add(Unit(
-            type: entry.key,
-            uid: utf8.decode(getUnitHash(
-                entry.key, Hashing.hashInput(_unitValue(entry.key)!)))));
+            type: unit.type,
+            uid: utf8
+                .decode(getUnitHash(unit.type, Hashing.hashInput(unit.uid)))));
       }
 
       final PublishEvent event = PublishEvent(
@@ -993,8 +1054,13 @@ class Context {
       _publisherRunning = true;
       try {
         eventHandler_.publish(this, event).future.then((_) {
-          result.complete();
-          _logEvent(EventType.publish, event);
+          if (served == null) {
+            result.complete();
+            _logEvent(EventType.publish, event);
+          } else {
+            _logEvent(EventType.publish, event);
+            _sendNext(result, nested, planned, pass);
+          }
         }, onError: restore);
       } finally {
         _publisherRunning = wasPublisherRunning;
@@ -1002,8 +1068,42 @@ class Context {
     } catch (error) {
       restore(error);
     }
+  }
 
-    return future;
+  List<SwitchbackUnit> _currentUnits() => [
+        for (final String unitType in units_.keys)
+          SwitchbackUnit(unitType, _unitValue(unitType)!)
+      ];
+
+  // The units of the first queued exposure (of [planned], when given) served
+  // with units other than the current ones, or null when there is none.
+  List<SwitchbackUnit>? _servedUnitsDiffer(final Set<Exposure>? planned) {
+    List<SwitchbackUnit>? current;
+    for (final Exposure exposure in exposures_) {
+      final List<SwitchbackUnit>? served = _servedUnits[exposure];
+      if (served != null &&
+          (planned == null || planned.contains(exposure)) &&
+          !_sameUnits(served, current ??= _currentUnits())) {
+        return served;
+      }
+    }
+    return null;
+  }
+
+  static bool _sameUnits(
+      final List<SwitchbackUnit> a, final List<SwitchbackUnit> b) {
+    if (identical(a, b)) {
+      return true;
+    }
+    if (a.length != b.length) {
+      return false;
+    }
+    for (int i = 0; i < a.length; ++i) {
+      if (a[i].type != b[i].type || a[i].uid != b[i].uid) {
+        return false;
+      }
+    }
+    return true;
   }
 
   void checkNotClosed() {
@@ -1122,12 +1222,10 @@ class Context {
   // missing, empty or unreadable cluster map takes the Collector's legacy
   // path: an ineligible control under a unit of the declared unitType, if set.
   SwitchbackServing _resolveSwitchbackServing(
-      final ExperimentVariables entry, final int now) {
+      final ExperimentVariables entry, final int now,
+      [final List<SwitchbackUnit>? servedUnits]) {
     ContextCounters.switchbackServingResolutions++;
-    final List<SwitchbackUnit> units = [
-      for (final String unitType in units_.keys)
-        SwitchbackUnit(unitType, _unitValue(unitType)!)
-    ];
+    final List<SwitchbackUnit> units = servedUnits ?? _currentUnits();
     final List<SwitchbackSource>? sources = entry._switchbackSources;
     if (sources == null) {
       return SwitchbackServing.legacy(entry.data.unitType, units);
@@ -2916,6 +3014,7 @@ class Context {
   static const String _randomizationSwitchback = 'switchback';
   static const String _switchbackKeySeparator = '\u001f';
   static const int _switchbackRetainedPeriods = 2;
+  static const int _switchbackPublishPasses = 2;
   // The Collector's switchback anchor bounds (Registry): an anchor must be
   // hour aligned and in [0, 10000-01-01T00:00:00Z).
   static const int _switchbackAnchorAlignmentMs = 3600000;
@@ -2928,6 +3027,10 @@ class Context {
   static final BigInt _uint32Mask = BigInt.from(0xffffffff);
 
   final List<Exposure> exposures_ = [];
+  // The units each queued switchback exposure was served with, kept off
+  // [Exposure] so they never reach the payload.
+  final Expando<List<SwitchbackUnit>> _servedUnits =
+      Expando<List<SwitchbackUnit>>();
   final List<GoalAchievement> achievements_ = [];
   final List<Attribute> attributes_ = [];
   final Map<String, dynamic> _systemAttributes = {};

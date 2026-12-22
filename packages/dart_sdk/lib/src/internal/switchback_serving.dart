@@ -73,13 +73,17 @@ enum SwitchbackStatus { absent, ineligible, eligible }
 // - A missing, empty or unreadable cluster map takes the Collector's legacy
 //   path instead (legacy).
 class SwitchbackServing {
-  const SwitchbackServing._(this.status, this.unit, this.clusterKey,
+  const SwitchbackServing._(this.status, this.unit, this.clusterKey, this.units,
       [this.readAt = 0]);
 
   final SwitchbackStatus status;
   final SwitchbackUnit? unit;
   // The raw normalised cluster key when eligible; never hashed.
   final String? clusterKey;
+  // Every context unit when this was read, linked or not. The Collector
+  // resolves the serving unit again from a publish's units, so an exposure is
+  // published with these.
+  final List<SwitchbackUnit> units;
   // The clock reading the cluster attributes were read at; 0 on the legacy
   // path, which reads none.
   final int readAt;
@@ -88,7 +92,7 @@ class SwitchbackServing {
       unit?.type == other.unit?.type && clusterKey == other.clusterKey;
 
   static const SwitchbackServing _absent =
-      SwitchbackServing._(SwitchbackStatus.absent, null, null);
+      SwitchbackServing._(SwitchbackStatus.absent, null, null, []);
 
   // Returned by a read whose attribute has spellings that trim to the same
   // name but give different values: which one the Collector reads depends on
@@ -134,13 +138,15 @@ class SwitchbackServing {
     }
 
     if (first == null) {
-      return SwitchbackServing._(SwitchbackStatus.absent, null, null, readAt);
+      return SwitchbackServing._(
+          SwitchbackStatus.absent, null, null, units, readAt);
     }
     if (key == null || disagreement || !allowed(allowedValues, key)) {
       return SwitchbackServing._(
-          SwitchbackStatus.ineligible, first, null, readAt);
+          SwitchbackStatus.ineligible, first, null, units, readAt);
     }
-    return SwitchbackServing._(SwitchbackStatus.eligible, serving, key, readAt);
+    return SwitchbackServing._(
+        SwitchbackStatus.eligible, serving, key, units, readAt);
   }
 
   // The Collector's compatibility path for a missing, empty or unreadable
@@ -152,7 +158,8 @@ class SwitchbackServing {
     if (unitType != null) {
       for (final SwitchbackUnit unit in units) {
         if (unit.type == unitType) {
-          return SwitchbackServing._(SwitchbackStatus.ineligible, unit, null);
+          return SwitchbackServing._(
+              SwitchbackStatus.ineligible, unit, null, units);
         }
       }
     }

@@ -208,7 +208,7 @@ You can add additional units to a context by calling `setUnit()` or `setUnits()`
 
 The `setUnit()` and `setUnits()` methods can be called before the context is ready.
 
-**Switchback experiments:** a unit a switchback's cluster map links must be set before that experiment's first read. A publish sends the context's units at the time it is sent, so a unit set at login also goes out with exposures queued before it (as in the Java SDK) and the Collector can drop them. A `publish()` that completes covers only the batch it sent, not reads made while it was being delivered. To be safe, create a new context for the logged-in user instead of adding the unit to the existing one. See [Switchback Experiments](https://github.com/absmartly/flutter-sdk#switchback-experiments) in the repository README.
+**Switchback experiments:** a unit added after a switchback was read does not change that period's variant or exposure: the exposure is published in its own batch with the units it was served with, and the new unit counts from the next period. See [Switchback Experiments](https://github.com/absmartly/flutter-sdk#switchback-experiments) in the repository README.
 
 **Re-entrant reads from app callbacks:** a read your code makes while another read is still running (for example from a `getExperiment`, `getAssignment` or `getUnitHash` override, or an event logger) leaves the next read with no consistency guarantee: it may serve either definition's decision and may or may not queue an exposure, but never exposes a decision already exposed again. See [Switchback Experiments](https://github.com/absmartly/flutter-sdk#switchback-experiments) in the repository README.
 
