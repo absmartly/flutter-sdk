@@ -3,12 +3,13 @@ import 'dart:convert';
 import 'package:collection/collection.dart';
 
 import 'audience_deserializer.dart';
+import 'default_audience_deserializer.dart';
 import 'jsonexpr/json_expr.dart';
 
 class AudienceMatcher {
-  AudienceMatcher(this.deserializer_, {JsonExpr? jsonExpr}) {
-    jsonExpr_ = jsonExpr ?? JsonExpr();
-  }
+  AudienceMatcher(this._deserializer) : _jsonExpr = JsonExpr();
+
+  AudienceMatcher._(this._deserializer, this._jsonExpr);
 
   Result? evaluate(String audience, Map<String, dynamic>? attributes) {
     if (audience.isEmpty || audience == 'null' || audience == '{}') {
@@ -17,12 +18,12 @@ class AudienceMatcher {
 
     try {
       final bytes = utf8.encode(audience);
-      final audienceMap = deserializer_.deserialize(bytes, 0, bytes.length);
+      final audienceMap = _deserializer.deserialize(bytes, 0, bytes.length);
       if (audienceMap != null) {
         final filter = audienceMap['filter'];
         if (filter is Map || filter is List) {
           return Result(
-              jsonExpr_.evaluateBooleanExpr(filter, attributes ?? {}));
+              _jsonExpr.evaluateBooleanExpr(filter, attributes ?? {}));
         }
       }
     } on FormatException {
@@ -35,14 +36,37 @@ class AudienceMatcher {
     return null;
   }
 
-  final AudienceDeserializer deserializer_;
-  late final JsonExpr jsonExpr_;
+  final AudienceDeserializer _deserializer;
+  final JsonExpr _jsonExpr;
 }
+
+/// Test seam: a matcher evaluating with [jsonExpr]. Not exported from the
+/// package.
+AudienceMatcher audienceMatcherForTest(
+        AudienceDeserializer deserializer, JsonExpr jsonExpr) =>
+    AudienceMatcher._(deserializer, jsonExpr);
 
 /// Assignment rule evaluation. An extension rather than members of
 /// [AudienceMatcher], so existing `implements AudienceMatcher` classes keep
 /// compiling.
 extension AssignmentRulesMatcher on AudienceMatcher {
+  // An app's own class that implements AudienceMatcher has neither field.
+  AudienceDeserializer get _rulesDeserializer {
+    try {
+      return _deserializer;
+    } on NoSuchMethodError {
+      return DefaultAudienceDeserializer();
+    }
+  }
+
+  JsonExpr get _rulesJsonExpr {
+    try {
+      return _jsonExpr;
+    } on NoSuchMethodError {
+      return JsonExpr();
+    }
+  }
+
   /// Returns the action of the first rule in [assignmentRules] that applies to
   /// [environmentName] and whose conditions match [attributes], or null when
   /// none does. Malformed rules are skipped. An assign variant is not bounds
@@ -60,7 +84,7 @@ extension AssignmentRulesMatcher on AudienceMatcher {
     final dynamic parsed;
     try {
       final bytes = utf8.encode(assignmentRules);
-      parsed = deserializer_.deserialize(bytes, 0, bytes.length);
+      parsed = _rulesDeserializer.deserialize(bytes, 0, bytes.length);
     } catch (_) {
       return null;
     }
@@ -74,6 +98,7 @@ extension AssignmentRulesMatcher on AudienceMatcher {
   // JS AudienceMatcher.evaluateParsedRules.
   RuleAction? evaluateParsedRules(
       List rules, String? environmentName, Map<String, dynamic>? attributes) {
+    final JsonExpr jsonExpr = _rulesJsonExpr;
     for (final rule in rules) {
       if (rule is! Map) continue;
 
@@ -99,7 +124,7 @@ extension AssignmentRulesMatcher on AudienceMatcher {
       if (conditions is! Map) continue;
 
       try {
-        if (jsonExpr_.evaluateBooleanExpr(conditions, attributes ?? {})) {
+        if (jsonExpr.evaluateBooleanExpr(conditions, attributes ?? {})) {
           return action;
         }
       } catch (_) {
@@ -202,11 +227,11 @@ class RuleAction {
 }
 
 class Result {
-  Result(this.result);
+  Result(this._result);
 
   bool get() {
-    return result;
+    return _result;
   }
 
-  final bool result;
+  final bool _result;
 }

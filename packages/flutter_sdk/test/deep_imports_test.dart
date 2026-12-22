@@ -21,8 +21,6 @@ import 'package:absmartly_sdk/default_context_event_serializer.dart';
 import 'package:absmartly_sdk/default_http_client.dart';
 import 'package:absmartly_sdk/default_http_client_config.dart';
 import 'package:absmartly_sdk/default_variable_parser.dart';
-import 'package:absmartly_sdk/executor.dart';
-import 'package:absmartly_sdk/generated/assets.dart';
 import 'package:absmartly_sdk/http_client.dart';
 import 'package:absmartly_sdk/http_version_policy.dart';
 import 'package:absmartly_sdk/internal/algorithm.dart';
@@ -69,8 +67,8 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'support/deep_import_app_types.dart';
 
-// Every 2.1 import path of absmartly_sdk (ab_smartly_config.dart declares a
-// second ABSmartlyConfig, as in 2.1, so it is left out) exports only its 2.1
+// Every 2.1 import path of absmartly_sdk that 3.0 keeps (ab_smartly_config.dart
+// declares a second ABSmartlyConfig, as in 2.1, so it is left out) exports only its 2.1
 // names. Referencing each app name below is an ambiguous-import error if one
 // of those paths exports it too.
 // ignore: unused_element

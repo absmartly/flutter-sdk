@@ -210,7 +210,7 @@ The `setUnit()` and `setUnits()` methods can be called before the context is rea
 
 **Switchback experiments:** a unit added after a switchback was read does not change that period's variant or exposure: the exposure is published in its own batch with the units it was served with, and the new unit counts from the next period. See [Switchback Experiments](https://github.com/absmartly/flutter-sdk#switchback-experiments) in the repository README.
 
-**Re-entrant reads from app callbacks:** a read your code makes while another read is still running (for example from a `getExperiment`, `getAssignment` or `getUnitHash` override, or an event logger) leaves the next read with no consistency guarantee: it may serve either definition's decision and may or may not queue an exposure, but never exposes a decision already exposed again. See [Switchback Experiments](https://github.com/absmartly/flutter-sdk#switchback-experiments) in the repository README.
+**Re-entrant reads from app callbacks:** a read your code makes while the SDK is still running another one (from an event logger, or from a custom audience deserializer) is served, but the read that follows it has no consistency guarantee: it may or may not queue an exposure, but never exposes a decision already exposed again.
 
 ```dart
 context.setUnit("db_user_id", "1000013");

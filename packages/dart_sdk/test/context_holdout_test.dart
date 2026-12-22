@@ -204,15 +204,16 @@ void main() {
     jsonExpr = CountingJsonExpr();
   });
 
-  Context create(ContextConfig config, ContextData data) {
+  Context create(ContextConfig config, ContextData data,
+      {int publishDelay = -1}) {
     return Context.create(
         clock,
-        config..setPublishDelay(-1),
+        config..setPublishDelay(publishDelay),
         Completer<ContextData>()..complete(data),
         dataProvider,
         publisher,
         DefaultVariableParser(),
-        AudienceMatcher(DefaultAudienceDeserializer(), jsonExpr: jsonExpr),
+        audienceMatcherForTest(DefaultAudienceDeserializer(), jsonExpr),
         logger);
   }
 
@@ -264,9 +265,9 @@ void main() {
     ]));
 
     expect(context.peekTreatment('exp_holdout_in'), 0);
-    expect(context.getAssignment('exp_holdout_in').exposed, isFalse);
+    expect(context.getPendingCount(), 0);
     context.getTreatment('exp_holdout_in');
-    expect(context.getAssignment('exp_holdout_in').exposed, isTrue);
+    expect(context.getPendingCount(), 1);
 
     await expectPublished(context, [holdoutExposure(11, 'holdout_a', 0)]);
   });
@@ -566,9 +567,9 @@ void main() {
         ]));
 
     expect(context.getTreatment('exp_holdout_custom_cache'), 0);
-    final first = context.getAssignment('exp_holdout_custom_cache');
+    ContextCounters.reset();
     expect(context.getTreatment('exp_holdout_custom_cache'), 0);
-    expect(context.getAssignment('exp_holdout_custom_cache'), same(first));
+    expect(ContextCounters.slowAssignmentLookups, 0);
     expect(context.getPendingCount(), 1);
   });
 
@@ -929,7 +930,7 @@ void main() {
 
       logger.onExposure = (exposure) {
         if (exposure.id == 1) {
-          context.setData(contextDataOf([
+          ContextProbe(context).install(contextDataOf([
             newHoldout(11, 'holdout_h', holdoutASeedHi, holdoutASeedLo,
                 iteration: 2)
           ], [
@@ -1052,13 +1053,11 @@ void main() {
 
       expect(context.getTreatment('exp_exposed_before_unit'), 2);
       expect(context.getPendingCount(), 1);
-      final exposed = context.getAssignment('exp_exposed_before_unit');
 
       context.setUnit('user_id', uid);
 
       expect(context.getTreatment('exp_exposed_before_unit'), 2);
       expect(context.getPendingCount(), 1);
-      expect(context.getAssignment('exp_exposed_before_unit'), same(exposed));
     });
 
     test('setUnitForUnrelatedUnitTypeDoesNotEvictExposedAssignment', () async {
@@ -1160,11 +1159,9 @@ void main() {
             unit: 'user_id', fullOnVariant: 2, holdoutIds: [11])
       ]));
 
-      final retained = context.getAssignment('exp_detached_suppressed');
+      expect(context.peekTreatment('exp_detached_suppressed'), 2);
       context.setUnit('user_id', uid);
       expect(context.getTreatment('exp_detached_suppressed'), 0);
-      expect(context.getAssignment('exp_detached_suppressed'),
-          isNot(same(retained)));
       expect(context.getTreatment('exp_detached_suppressed'), 0);
       expect(context.getPendingCount(), 1);
 
@@ -1187,7 +1184,7 @@ void main() {
             unit: 'user_id', fullOnVariant: 2, holdoutIds: [11])
       ]));
 
-      context.getAssignment('exp_detached_retry');
+      context.peekTreatment('exp_detached_retry');
       context.setUnit('user_id', uid);
 
       expect(context.getTreatment('exp_detached_retry'), 2);
@@ -1214,7 +1211,7 @@ void main() {
             unit: 'user_id', fullOnVariant: 2, holdoutIds: [11])
       ]));
 
-      expect(context.getAssignment('exp_detached_variant').variant, 2);
+      expect(context.peekTreatment('exp_detached_variant'), 2);
       context.setUnit('user_id', uid);
 
       expect(context.getTreatment('exp_detached_variant'), 0);
@@ -1227,7 +1224,7 @@ void main() {
         newExperiment(2, 'exp_second', fullOnVariant: 1),
         newExperiment(3, 'exp_settled', fullOnVariant: 1),
       ]));
-      final retained = context.getAssignment('exp_settled');
+      expect(context.peekTreatment('exp_settled'), 1);
 
       for (final iteration in [2, 3]) {
         await refreshWith(
@@ -1241,7 +1238,6 @@ void main() {
       }
 
       expect(context.getTreatment('exp_settled'), 1);
-      expect(context.getAssignment('exp_settled'), isNot(same(retained)));
       expect(context.getPendingCount(), 1);
     });
 
@@ -1267,7 +1263,7 @@ void main() {
       final context =
           await readyWithoutUnits(contextDataOf([holdout], [original()]));
 
-      context.getAssignment('exp_detached_variable_old');
+      context.peekTreatment('exp_detached_variable_old');
       context.setUnit('user_id', uid);
 
       await refreshWith(
@@ -1712,25 +1708,26 @@ void main() {
     test('variablePathHoldoutExposureSchedulesFlushWithoutAnyOtherEvent',
         () async {
       final context = await create(
-          ContextConfig.create()..setUnit(unitType, uid),
-          contextDataOf([
-            newHoldout(11, 'holdout_flush', holdoutASeedHi, holdoutASeedLo)
-          ], [
-            newExperiment(1, 'exp_var_flush_suppressed', holdoutIds: [11])
-              ..variants[1].config = '{"flush_key":"from_suppressed"}',
-            newExperiment(2, 'exp_var_flush_assigned')
-              ..variants[1].config = '{"flush_key":"from_assigned"}',
-          ])).waitUntilReady();
-      context.publishDelay_ = 100;
+              ContextConfig.create()..setUnit(unitType, uid),
+              contextDataOf([
+                newHoldout(11, 'holdout_flush', holdoutASeedHi, holdoutASeedLo)
+              ], [
+                newExperiment(1, 'exp_var_flush_suppressed', holdoutIds: [11])
+                  ..variants[1].config = '{"flush_key":"from_suppressed"}',
+                newExperiment(2, 'exp_var_flush_assigned')
+                  ..variants[1].config = '{"flush_key":"from_assigned"}',
+              ]),
+              publishDelay: 100)
+          .waitUntilReady();
       expect(context.getTreatment('exp_var_flush_assigned'), normalVariant);
-      context.clearTimeout();
-      expect(context.timeout_, isNull);
+      ContextProbe(context).cancelTimeout();
+      expect(ContextProbe(context).hasTimeout, isFalse);
 
       expect(context.getVariableValue('flush_key', 'default'), 'from_assigned');
 
       expect(context.getPendingCount(), 2);
-      expect(context.timeout_, isNotNull);
-      context.clearTimeout();
+      expect(ContextProbe(context).hasTimeout, isTrue);
+      ContextProbe(context).cancelTimeout();
     });
     test('a held-out fallback beats an assigned candidate lacking the key',
         () async {
@@ -1971,19 +1968,20 @@ void main() {
         () async {
       logger.throwOn = (_) => true;
       final context = await create(
-          ContextConfig.create()..setUnit(unitType, uid),
-          contextDataOf([
-            newHoldout(11, 'holdout_a', holdoutASeedHi, holdoutASeedLo)
-          ], [
-            newExperiment(1, 'exp_stranded_flush', holdoutIds: [11])
-          ])).waitUntilReady();
-      context.publishDelay_ = 100;
+              ContextConfig.create()..setUnit(unitType, uid),
+              contextDataOf([
+                newHoldout(11, 'holdout_a', holdoutASeedHi, holdoutASeedLo)
+              ], [
+                newExperiment(1, 'exp_stranded_flush', holdoutIds: [11])
+              ]),
+              publishDelay: 100)
+          .waitUntilReady();
 
       expect(context.getTreatment('exp_stranded_flush'), 0);
 
       expect(context.getPendingCount(), 1);
-      expect(context.timeout_, isNotNull);
-      context.clearTimeout();
+      expect(ContextProbe(context).hasTimeout, isTrue);
+      ContextProbe(context).cancelTimeout();
     });
 
     test('a holdout exposure is queued before the logger sees it', () async {
@@ -2320,21 +2318,20 @@ void main() {
 
     for (final reentrant in ['publish', 'close']) {
       test('a publisher awaiting a re-entrant $reentrant completes', () async {
-        final context = await ready(contextDataOf([], [
-          newExperiment(1, 'exp_one'),
-        ]));
-        final awaiting = ControlledPublisher()
+        late final Context context;
+        publisher = ControlledPublisher()
           ..onPublish = (call) => call == 1
               ? (reentrant == 'publish' ? context.publish() : context.close())
               : null;
-        publisher = awaiting;
-        context.eventHandler_ = awaiting;
+        context = await ready(contextDataOf([], [
+          newExperiment(1, 'exp_one'),
+        ]));
         context.getTreatment('exp_one');
 
         await context.publish().timeout(const Duration(seconds: 2));
         await context.close().timeout(const Duration(seconds: 2));
 
-        expect(awaiting.events, hasLength(1));
+        expect(publisher.events, hasLength(1));
         expect(context.isClosed(), isTrue);
       });
     }
@@ -2396,7 +2393,7 @@ void main() {
       ]));
       logger.onExposure = (exposure) {
         if (exposure.id == 1) {
-          context.setData(contextDataOf([], []));
+          ContextProbe(context).install(contextDataOf([], []));
         }
       };
 
@@ -2875,7 +2872,7 @@ void main() {
         ..iteration = 2
         ..seedHi = holdoutASeedHi
         ..seedLo = holdoutASeedLo;
-      context.setData(contextDataOf([
+      ContextProbe(context).install(contextDataOf([
         holdout
       ], [
         newExperiment(1, 'exp_reused', holdoutIds: [11])

@@ -2,13 +2,13 @@ import 'dart:async';
 
 import 'package:absmartly_dart/absmartly_dart.dart';
 import 'package:absmartly_dart/src/internal/context_counters.dart';
+import 'package:mockito/mockito.dart';
 import 'package:test/test.dart';
 
 import 'client_test.mocks.dart';
 
 // Every Dart class is also an interface. These classes implement Client and
-// ClientConfig with exactly the members of the released absmartly_sdk 2.1.2,
-// so this file stops compiling if either class gains a public member and
+// ClientConfig with exactly their public members, so this file stops compiling if either class gains a public member and
 // breaks customer code that implements it.
 class LegacyClient implements Client {
   @override
@@ -17,20 +17,6 @@ class LegacyClient implements Client {
 
   @override
   Completer<void> publish(PublishEvent event) => Completer<void>()..complete();
-
-  @override
-  String url_ = 'https://example.com/context';
-  @override
-  Map<String, String> query_ = const {};
-  @override
-  Map<String, String> headers_ = const {};
-  @override
-  HTTPClient httpClient_ = MockHTTPClient();
-
-  @override
-  ContextDataDeserializer? deserializer_;
-  @override
-  ContextEventSerializer? serializer_;
 }
 
 class LegacyClientConfig implements ClientConfig {
@@ -66,17 +52,11 @@ class LegacyClientConfig implements ClientConfig {
   ClientConfig setContextEventSerializer(ContextEventSerializer serializer) =>
       this..serializer_ = serializer;
 
-  @override
   String? endpoint_;
-  @override
   String? apiKey_;
-  @override
   String? environment_;
-  @override
   String? application_;
-  @override
   ContextDataDeserializer? deserializer_;
-  @override
   ContextEventSerializer? serializer_;
 }
 
@@ -145,7 +125,8 @@ class LegacyExposure implements Exposure {
 }
 
 class SubclassedClient extends Client {
-  SubclassedClient(ClientConfig config) : super(config, MockHTTPClient());
+  SubclassedClient(ClientConfig config, HTTPClient httpClient)
+      : super(config, httpClient);
 }
 
 final Map<String, dynamic> experimentMap = {
@@ -181,6 +162,12 @@ final Map<String, dynamic> exposureMap = {
 };
 
 void main() {
+  Map<String, String> headersOf(Client client, MockHTTPClient http) {
+    client.getContextData().future.ignore();
+    return verify(http.get(any, any, captureAny)).captured.single
+        as Map<String, String>;
+  }
+
   ClientConfig config() => ClientConfig()
       .setEndpoint('https://example.com')
       .setAPIKey('key')
@@ -208,19 +195,21 @@ void main() {
       ..setApplication('website')
       ..setEnvironment('production')
       ..setApplicationVersion('7');
-    final client = Client(legacy, MockHTTPClient());
+    final http = MockHTTPClient();
+    final client = Client(legacy, http);
 
-    expect(client.headers_['X-Application-Version'], '7');
+    expect(headersOf(client, http)['X-Application-Version'], '7');
     expect(client.getApplicationVersion(), '7');
   });
 
   test('a Client subclass keeps the SDK metadata', () {
-    final client = SubclassedClient(config());
+    final http = MockHTTPClient();
+    final client = SubclassedClient(config(), http);
 
     expect(client.getApplication(), 'website');
     expect(client.getEnvironment(), 'production');
     expect(client.getApplicationVersion(), '0');
-    expect(client.headers_['X-Agent'], SdkVersion.agent);
+    expect(headersOf(client, http)['X-Agent'], SdkVersion.agent);
   });
 
   test('a customer Experiment implementation keeps the 2.2 fields', () {
@@ -246,23 +235,6 @@ void main() {
 
     expect(exposure.ruleOverride, isTrue);
     expect(LegacyExposure().ruleOverride, isFalse);
-  });
-
-  test('contexts are created after a 2.1 caller clears client_', () async {
-    final sdk = ABSmartly(ABSmartlyConfig.create(client: LegacyClient()))
-      ..client_ = null;
-    final contextConfig = ContextConfig.create()
-      ..setUnit('session_id', 'abc')
-      ..setPublishDelay(-1)
-      ..setRefreshInterval(0);
-
-    final created = sdk.createContext(contextConfig);
-    await created.waitUntilReady();
-    expect(created.isFailed(), isFalse);
-
-    final prefetched = sdk.createContextWith(contextConfig, ContextData());
-    await prefetched.waitUntilReady();
-    expect(prefetched.isFailed(), isFalse);
   });
 
   test('a customer model throws at most once, however often it is read', () {

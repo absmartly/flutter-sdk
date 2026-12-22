@@ -385,35 +385,6 @@ bool _ownsExperimentFields(Experiment experiment) {
   }
 }
 
-/// The inputs of a switchback's grid, rules and schedule, read in one pass.
-/// Internal to the SDK; not exported from the package.
-class SwitchbackInputs {
-  SwitchbackInputs._(this.rules, this.clusters, this.clusterValues,
-      this.startAt, this.periodMs, this.designType);
-
-  final String? rules;
-  final Map<String, String?>? clusters;
-  final List<String>? clusterValues;
-  final int? startAt;
-  final int? periodMs;
-  final String? designType;
-}
-
-/// Reads [experiment]'s switchback inputs with one ownership check.
-SwitchbackInputs switchbackInputsOf(final Experiment experiment) {
-  final bool owned = _ownsExperimentFields(experiment);
-  final _SwitchbackFields? fields = owned
-      ? experiment._switchbackFields
-      : _foreignSwitchbackFields[experiment];
-  return SwitchbackInputs._(
-      owned ? experiment._assignmentRules : _implAssignmentRules[experiment],
-      fields?.clusters,
-      fields?.clusterValues,
-      fields?.startAt,
-      fields?.periodMs,
-      fields?.designType);
-}
-
 /// The experiment's assignment rules (a JSON string) and custom field values.
 /// An extension rather than fields of [Experiment], so existing
 /// `implements Experiment` classes keep compiling.

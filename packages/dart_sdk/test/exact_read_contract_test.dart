@@ -103,31 +103,4 @@ void main() {
       });
     }
   }
-
-  for (final api in ['getTreatment', 'peekTreatment']) {
-    test(
-        'a warm slot of a factory context: $api throws not ready once data_ is cleared',
-        () async {
-      final config = ContextConfig.create()..setPublishDelay(-1);
-      config.setUnit('store_id', 'u1');
-      final ctx = Context.create(
-          MClock(anchor),
-          config,
-          Completer<ContextData>()
-            ..complete(dataOf([exp(9, 'exp_unit', switchback: false)])),
-          NoProvider(),
-          Pub(),
-          DefaultVariableParser(),
-          AudienceMatcher(DefaultAudienceDeserializer()),
-          null);
-      await ctx.waitUntilReady();
-      ctx.getTreatment('exp_unit');
-      ctx.data_ = null;
-      final read = api == 'getTreatment' ? ctx.getTreatment : ctx.peekTreatment;
-      expect(
-          () => read('exp_unit'),
-          throwsA(predicate(
-              (e) => '$e' == 'Exception: ABSmartly Context is not yet ready')));
-    });
-  }
 }

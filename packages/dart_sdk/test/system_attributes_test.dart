@@ -14,7 +14,6 @@ import 'package:absmartly_dart/src/context_event_logger.dart';
 import 'package:absmartly_dart/src/default_audience_deserializer.dart';
 import 'package:absmartly_dart/src/default_context_data_serializer.dart';
 import 'package:absmartly_dart/src/default_context_event_serializer.dart';
-import 'package:absmartly_dart/src/default_http_client.dart';
 import 'package:absmartly_dart/src/default_variable_parser.dart';
 import 'package:absmartly_dart/src/http_client.dart';
 import 'package:absmartly_dart/src/java/time/clock.dart';
@@ -22,6 +21,8 @@ import 'package:absmartly_dart/src/json/context_data.dart';
 import 'package:absmartly_dart/src/json/publish_event.dart';
 import 'package:absmartly_dart/src/variable_parser.dart';
 import 'package:test/test.dart';
+
+import 'support/test_response.dart';
 import 'package:mockito/annotations.dart';
 import 'package:mockito/mockito.dart';
 
@@ -89,7 +90,7 @@ void main() {
 
       expect(context.peekTreatment('exp_env'), equals(1));
       context.getTreatment('exp_env');
-      expect(context.exposures_.last.audienceMismatch, isFalse);
+      expect(ContextProbe(context).exposures.last.audienceMismatch, isFalse);
     });
 
     test('strict audience on application matches', () async {
@@ -98,7 +99,7 @@ void main() {
 
       expect(context.peekTreatment('exp_app'), equals(1));
       context.getTreatment('exp_app');
-      expect(context.exposures_.last.audienceMismatch, isFalse);
+      expect(ContextProbe(context).exposures.last.audienceMismatch, isFalse);
     });
 
     test('strict audience on environment does not match wrong value', () async {
@@ -107,7 +108,7 @@ void main() {
 
       expect(context.peekTreatment('exp_env_staging'), equals(0));
       context.getTreatment('exp_env_staging');
-      expect(context.exposures_.last.audienceMismatch, isTrue);
+      expect(ContextProbe(context).exposures.last.audienceMismatch, isTrue);
     });
 
     test('user attribute overrides system value and invalidates cache',
@@ -141,7 +142,7 @@ void main() {
 
       expect(context.peekTreatment('exp_env'), equals(0));
       context.getTreatment('exp_env');
-      expect(context.exposures_.last.audienceMismatch, isTrue);
+      expect(ContextProbe(context).exposures.last.audienceMismatch, isTrue);
 
       // The application filter still matches since application is configured.
       expect(context.peekTreatment('exp_app'), equals(1));
@@ -270,7 +271,7 @@ void main() {
 
       expect(context.peekTreatment('exp_appversion'), equals(0));
       context.getTreatment('exp_appversion');
-      expect(context.exposures_.last.audienceMismatch, isTrue);
+      expect(ContextProbe(context).exposures.last.audienceMismatch, isTrue);
     });
   });
 
@@ -326,7 +327,7 @@ class _StubHttpClient implements HTTPClient {
   @override
   Future<Response> get(String url, Map<String, String>? query,
       Map<String, String>? headers) async {
-    return DefaultResponse(
+    return TestResponse(
       statusCode: 200,
       statusMessage: 'OK',
       contentType: 'application/json',
@@ -337,7 +338,7 @@ class _StubHttpClient implements HTTPClient {
   @override
   Future<Response> put(String url, Map<String, String>? query,
       Map<String, String>? headers, List<int>? body) async {
-    return DefaultResponse(
+    return TestResponse(
       statusCode: 200,
       statusMessage: 'OK',
       contentType: 'application/json',
@@ -348,7 +349,7 @@ class _StubHttpClient implements HTTPClient {
   @override
   Future<Response> post(String url, Map<String, String>? query,
       Map<String, String>? headers, List<int>? body) async {
-    return DefaultResponse(
+    return TestResponse(
       statusCode: 200,
       statusMessage: 'OK',
       contentType: 'application/json',

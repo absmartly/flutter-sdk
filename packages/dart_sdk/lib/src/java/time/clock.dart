@@ -9,12 +9,12 @@ abstract class Clock {
   }
 
   static Clock systemUTC() {
-    if (utc_ != null) {
-      return utc_!;
+    if (_utc != null) {
+      return _utc!;
     }
 
-    return utc_ = SystemClockUTC();
+    return _utc = SystemClockUTC();
   }
 
-  static SystemClockUTC? utc_;
+  static SystemClockUTC? _utc;
 }

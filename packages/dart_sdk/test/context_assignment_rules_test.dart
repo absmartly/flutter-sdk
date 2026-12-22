@@ -144,7 +144,7 @@ void main() {
         dataProvider,
         eventHandler,
         DefaultVariableParser(),
-        AudienceMatcher(audienceDeserializer, jsonExpr: jsonExpr),
+        audienceMatcherForTest(audienceDeserializer, jsonExpr),
         null,
         application: application,
         environment: environment);
@@ -163,7 +163,7 @@ void main() {
   }
 
   List<Exposure> exposures(Context context) =>
-      context.exposures_.where((e) => e.name == exp).toList();
+      ContextProbe(context).exposures.where((e) => e.name == exp).toList();
 
   final rulesData = () => data(rules([assign('US Internal Users', us, 1)]));
   final envScopedData = () => data(rules([

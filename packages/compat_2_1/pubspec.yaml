@@ -1,5 +1,5 @@
 name: absmartly_sdk_compat_2_1
-description: Compiles and runs code written against the absmartly_sdk 2.1.2 API.
+description: Compiles and runs code written against the absmartly_sdk 2.1.2 API that 3.0 keeps.
 publish_to: none
 
 environment:

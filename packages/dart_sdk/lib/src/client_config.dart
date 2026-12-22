@@ -52,67 +52,67 @@ class ClientConfig {
   ClientConfig();
 
   String? getEndpoint() {
-    return endpoint_;
+    return _endpoint;
   }
 
   ClientConfig setEndpoint(String endpoint) {
-    endpoint_ = endpoint;
+    _endpoint = endpoint;
     return this;
   }
 
   String? getAPIKey() {
-    return apiKey_;
+    return _apiKey;
   }
 
   ClientConfig setAPIKey(String apiKey) {
-    apiKey_ = apiKey;
+    _apiKey = apiKey;
     return this;
   }
 
   String? getEnvironment() {
-    return environment_;
+    return _environment;
   }
 
   ClientConfig setEnvironment(String environment) {
-    environment_ = environment;
+    _environment = environment;
     return this;
   }
 
   String? getApplication() {
-    return application_;
+    return _application;
   }
 
   ClientConfig setApplication(String application) {
-    application_ = application;
+    _application = application;
     return this;
   }
 
   ContextDataDeserializer getContextDataDeserializer() {
-    return deserializer_ ?? DefaultContextDataDeserializer();
+    return _deserializer ?? DefaultContextDataDeserializer();
   }
 
   ClientConfig setContextDataDeserializer(
       ContextDataDeserializer deserializer) {
-    deserializer_ = deserializer;
+    _deserializer = deserializer;
     return this;
   }
 
   ContextEventSerializer getContextEventSerializer() {
-    return serializer_ ?? DefaultContextEventSerializer();
+    return _serializer ?? DefaultContextEventSerializer();
   }
 
   ClientConfig setContextEventSerializer(ContextEventSerializer serializer) {
-    serializer_ = serializer;
+    _serializer = serializer;
     return this;
   }
 
-  String? endpoint_;
-  String? apiKey_;
-  String? environment_;
-  String? application_;
+  String? _endpoint;
+  String? _apiKey;
+  String? _environment;
+  String? _application;
 
-  ContextDataDeserializer? deserializer_;
-  ContextEventSerializer? serializer_;
+  ContextDataDeserializer? _deserializer;
+  ContextEventSerializer? _serializer;
 }
 
 // ClientConfig is implementable by customers, so the application version is

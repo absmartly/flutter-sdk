@@ -251,7 +251,7 @@ void main() {
     test('skips a rule whose conditions throw and continues', () {
       final jsonExpr = _ThrowingOnceJsonExpr();
       final throwing =
-          AudienceMatcher(DefaultAudienceDeserializer(), jsonExpr: jsonExpr);
+          audienceMatcherForTest(DefaultAudienceDeserializer(), jsonExpr);
       final result = throwing.evaluateRules(
           rules([
             assignRule(1, conditions: {

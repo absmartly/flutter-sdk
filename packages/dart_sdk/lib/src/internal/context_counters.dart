@@ -33,19 +33,7 @@ class ContextCounters {
 
   static int modelFieldProbes = 0;
 
-  static int plainUnitHits = 0;
-
-  static int unitLookupChecks = 0;
-
-  static int customDefinitionChecks = 0;
-
-  static int servedGridBuilds = 0;
-
-  static int servedRuleComparisons = 0;
-
   static int ruleParses = 0;
-  // Views of a cached switchback slot built for a read with other variables.
-  static int slotViews = 0;
 
   static void reset() {
     attributesMapBuilds = 0;
@@ -63,12 +51,6 @@ class ContextCounters {
     keyOrderScans = 0;
     ruleEvaluations = 0;
     modelFieldProbes = 0;
-    plainUnitHits = 0;
-    unitLookupChecks = 0;
-    customDefinitionChecks = 0;
-    servedGridBuilds = 0;
-    servedRuleComparisons = 0;
     ruleParses = 0;
-    slotViews = 0;
   }
 }

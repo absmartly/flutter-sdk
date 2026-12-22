@@ -18,59 +18,59 @@ class ABSmartlyConfig {
   ABSmartlyConfig();
 
   ContextDataProvider? getContextDataProvider() {
-    return contextDataProvider_;
+    return _contextDataProvider;
   }
 
   ABSmartlyConfig setContextDataProvider(
       ContextDataProvider contextDataProvider) {
-    contextDataProvider_ = contextDataProvider;
+    _contextDataProvider = contextDataProvider;
     return this;
   }
 
   ContextEventHandler? getContextEventHandler() {
-    return contextEventHandler_;
+    return _contextEventHandler;
   }
 
   ABSmartlyConfig setContextEventHandler(
       ContextEventHandler contextEventHandler) {
-    contextEventHandler_ = contextEventHandler;
+    _contextEventHandler = contextEventHandler;
     return this;
   }
 
   VariableParser getVariableParser() {
-    return variableParser_ ?? DefaultVariableParser();
+    return _variableParser ?? DefaultVariableParser();
   }
 
   ABSmartlyConfig setVariableParser(VariableParser variableParser) {
-    variableParser_ = variableParser;
+    _variableParser = variableParser;
     return this;
   }
 
   AudienceDeserializer getAudienceDeserializer() {
-    return audienceDeserializer_ ?? DefaultAudienceDeserializer();
+    return _audienceDeserializer ?? DefaultAudienceDeserializer();
   }
 
   ABSmartlyConfig setAudienceDeserializer(
       AudienceDeserializer audienceDeserializer) {
-    audienceDeserializer_ = audienceDeserializer;
+    _audienceDeserializer = audienceDeserializer;
     return this;
   }
 
   Client? getClient() {
-    return client_;
+    return _client;
   }
 
   ABSmartlyConfig setClient(Client client) {
-    client_ = client;
+    _client = client;
     return this;
   }
 
-  ContextDataProvider? contextDataProvider_;
-  ContextEventHandler? contextEventHandler_;
+  ContextDataProvider? _contextDataProvider;
+  ContextEventHandler? _contextEventHandler;
 
-  VariableParser? variableParser_;
+  VariableParser? _variableParser;
 
-  AudienceDeserializer? audienceDeserializer_;
+  AudienceDeserializer? _audienceDeserializer;
 
-  Client? client_;
+  Client? _client;
 }

@@ -55,8 +55,6 @@ void main() {
     });
 
     test('createContext', () async {
-      final config = ABSmartlyConfig.create().setClient(client);
-
       final contextData = ContextData();
       final dataCompleter = Completer<ContextData>();
       dataCompleter.complete(contextData);
@@ -64,9 +62,9 @@ void main() {
       final mockDataProvider = MockDefaultContextDataProvider();
       when(mockDataProvider.getContextData()).thenReturn(dataCompleter);
 
-      final absmartly = ABSmartly(config);
-
-      absmartly.contextDataProvider_ = mockDataProvider;
+      final absmartly = ABSmartly(ABSmartlyConfig.create()
+          .setClient(client)
+          .setContextDataProvider(mockDataProvider));
 
       final contextConfig = ContextConfig.create()
         ..setUnit('user_id', '1234567');
@@ -76,9 +74,6 @@ void main() {
       expect(context, isA<Context>());
 
       verify(mockDataProvider.getContextData()).called(1);
-
-      expect(absmartly.contextDataProvider_, isA<DefaultContextDataProvider>());
-      expect(absmartly.contextEventHandler_, isA<DefaultContextEventHandler>());
 
       await context.waitUntilReady();
 
@@ -94,8 +89,9 @@ void main() {
       final mockDataProvider = MockContextDataProvider();
       when(mockDataProvider.getContextData()).thenReturn(dataCompleter);
 
-      final absmartly = ABSmartly(config);
-      absmartly.contextDataProvider_ = mockDataProvider;
+      final absmartly = ABSmartly(ABSmartlyConfig.create()
+          .setClient(client)
+          .setContextDataProvider(mockDataProvider));
 
       final result = absmartly.getContextData();
 
@@ -125,12 +121,6 @@ void main() {
 
       final absmartly = ABSmartly(customConfig);
 
-      expect(absmartly.contextDataProvider_, equals(mockDataProvider));
-      expect(absmartly.contextEventHandler_, equals(mockEventHandler));
-      expect(absmartly.contextEventLogger_, equals(mockEventLogger));
-      expect(absmartly.variableParser_, equals(mockVariableParser));
-      expect(absmartly.audienceDeserializer_, equals(mockAudienceDeserializer));
-
       final contextConfig = ContextConfig.create();
       final context = absmartly.createContext(contextConfig);
 
@@ -138,18 +128,14 @@ void main() {
       verify(mockDataProvider.getContextData()).called(1);
     });
 
-    test(
-        'ABSmartly constructor creates default contextDataProvider when getContextDataProvider() returns null',
-        () {
-      expect(ABSmartly(config).contextDataProvider_,
-          isA<DefaultContextDataProvider>());
+    test('the config creates a default data provider when none is set', () {
+      expect(
+          config.getContextDataProvider(), isA<DefaultContextDataProvider>());
     });
 
-    test(
-        'ABSmartly constructor creates default contextEventHandler when getContextEventHandler() returns null',
-        () {
-      expect(ABSmartly(config).contextEventHandler_,
-          isA<DefaultContextEventHandler>());
+    test('the config creates a default event handler when none is set', () {
+      expect(
+          config.getContextEventHandler(), isA<DefaultContextEventHandler>());
     });
 
     test('ABSmartly createContext returns a valid Context object', () async {

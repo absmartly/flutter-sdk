@@ -119,7 +119,7 @@ context.setUnits({
 
 > **Switchback experiments:** a unit added after a switchback was read does not change that period's variant or exposure: the exposure is published in its own batch with the units it was served with, and the new unit counts from the next period. See [Switchback Experiments](https://github.com/absmartly/flutter-sdk#switchback-experiments) in the repository README.
 >
-> **Re-entrant reads from app callbacks:** a read your code makes while another read is still running (for example from a `getExperiment`, `getAssignment` or `getUnitHash` override, or an event logger) leaves the next read with no consistency guarantee: it may serve either definition's decision and may or may not queue an exposure, but never exposes a decision already exposed again. See [Switchback Experiments](https://github.com/absmartly/flutter-sdk#switchback-experiments) in the repository README.
+> **Re-entrant reads from app callbacks:** a read your code makes while the SDK is still running another one (from an event logger, or from a custom audience deserializer) is served, but the read that follows it has no consistency guarantee: it may or may not queue an exposure, but never exposes a decision already exposed again.
 
 ## Basic Usage
 
@@ -340,7 +340,7 @@ TreatmentBuilder(
 )
 ```
 
-`variant` and `variables` come from the same resolution, so they never span a switchback period boundary. On a custom `Context` whose `getTreatment` override reads more than once, the pair comes from one of the override's own direct reads, never from a read made in the SDK's callbacks or the context's own overridden methods (event logger, publisher, data provider, overridden `Context` methods). Code inside objects your app passes to public SDK methods (`Assignment` getters, overridden field accessors, `experimentMatches` arguments) is outside that guarantee; the Java SDK makes no pairing guarantee at all.
+`variant` and `variables` come from the same resolution, so they never span a switchback period boundary.
 
 ### TreatmentSwitch Widget
 

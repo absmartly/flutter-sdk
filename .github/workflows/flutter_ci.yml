@@ -94,9 +94,9 @@ jobs:
         run: flutter pub publish --dry-run
         working-directory: packages/flutter_sdk
 
-      # Code written against the published 2.1.2 API must compile and keep its
-      # released behaviour.
-      - name: 2.1.2 source compatibility
+      # Code written against the published 2.1.2 API, without the members 3.0
+      # removed (MIGRATING.md), must compile and keep its released behaviour.
+      - name: 2.x source compatibility
         run: flutter pub get && dart format --output=none --set-exit-if-changed lib test && flutter analyze --no-fatal-infos --no-fatal-warnings && flutter test
         working-directory: packages/compat_2_1
 
@@ -132,14 +132,12 @@ jobs:
           test/internal
           test/cross_platform_context_test.dart
           test/assignment_rules_platform_test.dart
+          test/context_public_surface_test.dart
           test/context_switchback_test.dart
           test/context_switchback_cluster_test.dart
           test/context_switchback_cluster_rule_test.dart
           test/switchback_model_test.dart
           test/foreign_context_extensions_test.dart
-          test/foreign_assignment_test.dart
-          test/served_switchback_review_test.dart
-          test/switchback_view_test.dart
           test/switchback_served_units_test.dart
           test/switchback_transition_test.dart
         working-directory: packages/dart_sdk

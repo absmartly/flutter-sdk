@@ -5,12 +5,13 @@ import 'package:absmartly_dart/src/client.dart';
 import 'package:absmartly_dart/src/client_config.dart';
 import 'package:absmartly_dart/src/context_data_deserializer.dart';
 import 'package:absmartly_dart/src/context_event_serializer.dart';
-import 'package:absmartly_dart/src/default_http_client.dart';
 import 'package:absmartly_dart/src/http_client.dart';
 import 'package:absmartly_dart/src/json/context_data.dart';
 import 'package:absmartly_dart/src/json/publish_event.dart';
 import 'package:absmartly_dart/src/sdk_version.dart';
 import 'package:test/test.dart';
+
+import 'support/test_response.dart';
 import 'package:mockito/annotations.dart';
 import 'package:mockito/mockito.dart';
 
@@ -23,7 +24,7 @@ import 'client_test.mocks.dart';
 ])
 void main() {
   Future<Response> getByteResponse(List<int> bytes) async {
-    return DefaultResponse(
+    return TestResponse(
       content: bytes,
       statusCode: 200,
       statusMessage: "OK",
@@ -43,15 +44,8 @@ void main() {
       final client = Client.create(config);
 
       expect(client.runtimeType, equals(Client));
-      expect(client.url_, equals('https://example.com/context'));
-      expect(client.query_,
-          equals({'application': 'website', 'environment': 'dev'}));
-      expect(client.headers_['X-API-Key'], equals('test-api-key'));
-      expect(client.headers_['X-Application'], equals('website'));
-      expect(client.headers_['X-Environment'], equals('dev'));
-      expect(client.headers_['X-Application-Version'], equals('0'));
-      expect(client.headers_['X-Agent'], equals(SdkVersion.agent));
-      expect(client.httpClient_.runtimeType, equals(DefaultHTTPClient));
+      expect(client.getApplication(), 'website');
+      expect(client.getEnvironment(), 'dev');
     });
 
     test('Client constructor initializes properties correctly', () {
@@ -62,21 +56,22 @@ void main() {
           .setEnvironment("dev");
       final httpClient = MockHTTPClient();
       final client = Client(config, httpClient);
-      expect(client.url_, equals('https://example.com/context'));
-      expect(client.query_,
-          equals({'application': 'website', 'environment': 'dev'}));
-      expect(
-          client.headers_,
-          equals({
-            'X-API-Key': 'test-api-key',
-            'X-Application': 'website',
-            'X-Environment': 'dev',
-            'X-Application-Version': '0',
-            'X-Agent': SdkVersion.agent,
-          }));
-      expect(client.httpClient_, equals(httpClient));
-      expect(client.deserializer_, isNotNull);
-      expect(client.serializer_, isNotNull);
+      when(httpClient.get(any, any, any))
+          .thenAnswer((_) => getByteResponse(utf8.encode('{}')));
+      client.getContextData();
+      final request =
+          verify(httpClient.get(captureAny, captureAny, captureAny)).captured;
+      expect(request, [
+        'https://example.com/context',
+        {'application': 'website', 'environment': 'dev'},
+        {
+          'X-API-Key': 'test-api-key',
+          'X-Application': 'website',
+          'X-Environment': 'dev',
+          'X-Application-Version': '0',
+          'X-Agent': SdkVersion.agent,
+        }
+      ]);
     });
 
     test('publish', () async {
@@ -111,7 +106,7 @@ void main() {
       when(ser.serialize(event)).thenReturn(bytes);
       when(httpClient.put(
               "https://localhost/v1/context", null, expectedHeaders, bytes))
-          .thenAnswer((_) async => DefaultResponse(
+          .thenAnswer((_) async => TestResponse(
               statusCode: 200,
               statusMessage: "OK",
               contentType: "",

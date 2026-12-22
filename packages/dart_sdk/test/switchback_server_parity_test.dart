@@ -347,8 +347,6 @@ void main() {
     for (int p = 0; p < periods; ++p) {
       harness.clock.now = anchor + p * hour + 1;
       expect(context.peekVariableValue('sb.arm', -1), -1, reason: 'period $p');
-      expect(context.getAssignment('exp_sb').assigned, isFalse,
-          reason: 'period $p');
     }
   });
 

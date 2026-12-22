@@ -34,16 +34,10 @@ class _ForeignContext implements Context {
     units[unitType] = '$uid';
   }
 
-  @override
-  Map<String, ExperimentVariables> index_ = {};
-
-  final List<Object> errors = [];
+  ContextData data = ContextData();
 
   @override
-  void checkReady(bool expectNotClosed) {}
-
-  @override
-  void logError(dynamic error) => errors.add(error as Object);
+  ContextData getData() => data;
 
   @override
   dynamic noSuchMethod(Invocation invocation) =>
@@ -51,7 +45,7 @@ class _ForeignContext implements Context {
 }
 
 void main() {
-  test('custom field errors reach the public logging hook', () {
+  test('custom fields are read from the data a foreign Context reports', () {
     final context = _ForeignContext();
     final experiment = Experiment.fromMap({
       'id': 1,
@@ -72,12 +66,11 @@ void main() {
         CustomFieldValue(name: 'broken', value: '{', type: 'json'),
         CustomFieldValue(name: 'future', value: 'x', type: 'new-type'),
       ];
-    context.index_['exp'] = ExperimentVariables()..data = experiment;
+    context.data = ContextData(experiments: [experiment]);
+    expect(context.getCustomFieldKeys(), {'text', 'broken', 'future'});
     expect(context.getCustomFieldValue('exp', 'text'), 'hello');
     expect(context.getCustomFieldValue('exp', 'broken'), isNull);
     expect(context.customFieldValue('exp', 'future'), isNull);
-    expect(context.errors, [isA<FormatException>(), isA<Exception>()]);
-    expect(context.errors.last.toString(), contains('new-type'));
   });
 
   test('the extensions delegate to a foreign Context', () async {

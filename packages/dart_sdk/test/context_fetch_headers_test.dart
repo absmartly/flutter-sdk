@@ -5,9 +5,10 @@ import 'package:absmartly_dart/src/absmartly_sdk_config.dart';
 import 'package:absmartly_dart/src/client.dart';
 import 'package:absmartly_dart/src/client_config.dart';
 import 'package:absmartly_dart/src/context_config.dart';
-import 'package:absmartly_dart/src/default_http_client.dart';
 import 'package:absmartly_dart/src/http_client.dart';
 import 'package:test/test.dart';
+
+import 'support/test_response.dart';
 
 class CapturedRequest {
   CapturedRequest(this.method, this.url, this.query, this.headers);
@@ -30,7 +31,7 @@ class CapturingHTTPClient implements HTTPClient {
       Map<String, String>? query, Map<String, String>? headers) async {
     requests.add(CapturedRequest(method, url, query,
         headers == null ? null : Map<String, String>.from(headers)));
-    return DefaultResponse(
+    return TestResponse(
       content: utf8.encode(jsonEncode(method == "GET" ? contextData : {})),
       statusCode: 200,
       statusMessage: "OK",

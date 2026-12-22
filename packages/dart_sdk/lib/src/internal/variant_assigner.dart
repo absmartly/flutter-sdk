@@ -3,18 +3,18 @@ import 'buffers.dart';
 import 'hashing/murmur3_32.dart';
 
 class VariantAssigner {
-  static double normalizer = 1.0 / 0xffffffff;
-  static final Uint8List threadBuffer =
+  static double _normalizer = 1.0 / 0xffffffff;
+  static final Uint8List _threadBuffer =
       Uint8List.fromList(List.generate(12, (index) => 0));
 
   VariantAssigner(Uint8List unitHash) {
-    unitHash_ = Murmur3_32.digest(unitHash, 0);
+    _unitHash = Murmur3_32.digest(unitHash, 0);
   }
 
-  late int unitHash_;
+  late int _unitHash;
 
   int assign(List<double> split, int seedHi, int seedLo) {
-    final double prob = probability(seedHi, seedLo);
+    final double prob = _probability(seedHi, seedLo);
     return chooseVariant(split, prob);
   }
 
@@ -30,14 +30,14 @@ class VariantAssigner {
     return split.length - 1;
   }
 
-  double probability(int seedHi, int seedLo) {
-    final Uint8List buffer = threadBuffer; //.get();
+  double _probability(int seedHi, int seedLo) {
+    final Uint8List buffer = _threadBuffer; //.get();
 
     Buffers.putUInt32(buffer, 0, seedLo);
     Buffers.putUInt32(buffer, 4, seedHi);
-    Buffers.putUInt32(buffer, 8, unitHash_);
+    Buffers.putUInt32(buffer, 8, _unitHash);
 
     final int hash = Murmur3_32.digest(buffer, 0);
-    return (hash & 0xffffffff) * normalizer;
+    return (hash & 0xffffffff) * _normalizer;
   }
 }

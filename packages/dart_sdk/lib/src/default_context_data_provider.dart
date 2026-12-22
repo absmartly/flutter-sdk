@@ -4,12 +4,12 @@ import 'client.dart';
 import 'json/context_data.dart';
 
 class DefaultContextDataProvider implements ContextDataProvider {
-  DefaultContextDataProvider(this.client_);
+  DefaultContextDataProvider(this._client);
 
   @override
   Completer<ContextData> getContextData() {
-    return client_.getContextData();
+    return _client.getContextData();
   }
 
-  final Client client_;
+  final Client _client;
 }
