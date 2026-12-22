@@ -208,7 +208,7 @@ You can add additional units to a context by calling `setUnit()` or `setUnits()`
 
 The `setUnit()` and `setUnits()` methods can be called before the context is ready.
 
-**Switchback experiments:** a unit added after a switchback was read does not change that period's variant or exposure: the exposure is published in its own batch with the units it was served with, and the new unit counts from the next period. See [Switchback Experiments](https://github.com/absmartly/flutter-sdk#switchback-experiments) in the repository README.
+**Switchback experiments:** a unit added after a switchback was read does not change that period's variant or exposure: the exposure is published in its own batch with the units it was served with, and the new unit counts from the next period. If none of the switchback's linked units was set at that read, it is resolved again once one is. See [Switchback Experiments](https://github.com/absmartly/flutter-sdk#switchback-experiments) in the repository README.
 
 **Re-entrant reads from app callbacks:** a read your code makes while the SDK is still running another one (from an event logger, or from a custom audience deserializer) is served, but the read that follows it has no consistency guarantee: it may or may not queue an exposure, but never exposes a decision already exposed again.
 

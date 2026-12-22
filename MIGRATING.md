@@ -70,6 +70,7 @@ The classes `Assignment` and `ExperimentVariables` are no longer exported. Read 
 | `package:absmartly_sdk/executor.dart` (`Executor`) | None. The SDK never used it |
 | `package:absmartly_sdk/generated/assets.dart` | None. It was empty |
 | `AudienceMatcher`: `deserializer_`, `jsonExpr_`; `Result.result` | `evaluate(...)` and `Result.get()` |
+| `AudienceMatcher(deserializer, jsonExpr: ...)`: the `jsonExpr` parameter | `AudienceMatcher(deserializer)`, which evaluates with the SDK's `JsonExpr` |
 | `Hashing.threadBuffer` | `Hashing.hashUnit` |
 | `Murmur3_32`: `fmix32`, `imul32`, `rotl32`, `scramble32` | `Murmur3_32.digest` |
 | `VariantAssigner`: `normalizer`, `probability`, `threadBuffer`, `unitHash_` | `assign` and `chooseVariant` |
