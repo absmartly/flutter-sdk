@@ -588,9 +588,10 @@ void main() {
         context.track('g2', null);
         unawaited(context.publish().catchError((_) {}));
       }
-      return call == 4
+      // The outer batch is delivered well before the nested publish's first.
+      return call == 2 || call == 4
           ? Future<void>.delayed(const Duration(milliseconds: 5))
-              .then((_) => throw failure)
+              .then((_) => call == 4 ? throw failure : null)
           : null;
     };
     await expectLater(context.publish(), throwsA(failure));
