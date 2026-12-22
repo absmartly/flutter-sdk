@@ -483,18 +483,24 @@ void main() {
     expect(await h.publishExposures(context), hasLength(1));
   });
 
-  test('a visible read leaves a caller entry at the filtered key', () async {
+  test('a hidden read serves and keeps a caller override at the bare name',
+      () async {
     final context = await create([sb(2, hour)..fullOnVariant = 1]);
     h.clock.now = anchor + 10;
+    context.setOverride('exp_sb', 1);
+    final Assignment own = Assignment()
+      ..name = 'exp_sb'
+      ..variant = 1
+      ..overridden = true
+      ..exposed = true;
+    context.assignmentCache_['exp_sb'] = own;
     context.lookup = (_, __) => null;
-    context.getTreatment('exp_sb');
-    final String key = context.assignmentCache_.keys
-        .firstWhere((k) => k.startsWith('exp_sb') && k != 'exp_sb');
-    final Assignment own = Assignment()..name = 'exp_sb';
-    context.assignmentCache_[key] = own;
+    expect(context.getAssignment('exp_sb'), same(own));
+    expect(context.getTreatment('exp_sb'), 1);
+    expect(await h.publishExposures(context), isEmpty);
     context.lookup = null;
     context.getTreatment('exp_sb');
-    expect(context.assignmentCache_[key], same(own));
+    expect(context.assignmentCache_['exp_sb'], same(own));
   });
   test('a served unit read ends a filtered interval', () async {
     final context = await create([sb(2, hour)..fullOnVariant = 1]);
@@ -745,5 +751,124 @@ void main() {
     ]);
     expect(context.getTreatment('exp_sb'), 1);
     expect([for (final e in await h.publishExposures(context)) e.id], [3]);
+  });
+
+  test('a hidden fallback survives an equivalent install in each lookup',
+      () async {
+    final context = await create([sb(2, hour)]);
+    context.setOverride('exp_sb', 1);
+    h.clock.now = anchor + 10;
+    context.lookup = (_, __) {
+      context.setData(dataOf([asUnit(sb(2, hour))]));
+      return null;
+    };
+    final List<List<int>> ids = [];
+    for (int i = 0; i < 3; ++i) {
+      expect(context.getTreatment('exp_sb'), 1);
+      ids.add([for (final e in await h.publishExposures(context)) e.id]);
+    }
+    expect(ids, [
+      [0],
+      [],
+      []
+    ]);
+    context.lookup = null;
+    expect(context.getVariableValue('sb.arm', -1), 1);
+    expect([for (final e in await h.publishExposures(context)) e.id], [1]);
+  });
+
+  test('a unit read before the pre-anchor switchback keeps its exposure',
+      () async {
+    h = Harness(now: anchor - 1);
+    final context = await create([sb(2, hour)..fullOnVariant = 1]);
+    final unit = asUnit(sb(2, hour))
+      ..id = 5
+      ..fullOnVariant = 1;
+    final List<Object?> values = [];
+    final List<List<int>> ids = [];
+    for (final bool serveUnit in [true, false, true, false]) {
+      context.lookup = serveUnit
+          ? (_, __) => ExperimentVariables()
+            ..data = unit
+            ..variables = ownVariables
+          : null;
+      values.add(context.getVariableValue('sb.arm', -1));
+      ids.add([for (final e in await h.publishExposures(context)) e.id]);
+    }
+    expect(values, [11, 1, 11, 1]);
+    expect(ids, [
+      [5],
+      [1],
+      [],
+      []
+    ]);
+  });
+
+  for (final bool installsUnit in [false, true]) {
+    test(
+        'a unit first served by the lookup that replaces a pre-anchor '
+        'switchback is exposed once '
+        '(${installsUnit ? 'installed' : 'served over a new grid'})', () async {
+      h = Harness(now: anchor - 1);
+      final context = await create([sb(2, hour)..fullOnVariant = 1]);
+      expect(context.getVariableValue('sb.arm', -1), 1);
+      expect([for (final e in await h.publishExposures(context)) e.id], [1]);
+      final unit = asUnit(sb(2, hour))
+        ..id = 5
+        ..fullOnVariant = 1;
+      final regrid = sb(2, 2 * hour)..fullOnVariant = 1;
+      ExperimentVariables? unitOf(ExperimentVariables? Function() lookUp) =>
+          installsUnit
+              ? lookUp()
+              : (ExperimentVariables()
+                ..data = unit
+                ..variables = ownVariables);
+      context.lookup = (_, lookUp) {
+        context.lookup = (_, lookUp) => unitOf(lookUp);
+        context.setData(dataOf([installsUnit ? unit : regrid]));
+        return unitOf(lookUp);
+      };
+      final List<List<int>> ids = [];
+      for (int i = 0; i < 3; ++i) {
+        expect(context.getVariableValue('sb.arm', -1), installsUnit ? 1 : 11);
+        ids.add([for (final e in await h.publishExposures(context)) e.id]);
+      }
+      expect(ids, [
+        [5],
+        [],
+        []
+      ]);
+      if (!installsUnit) {
+        context.lookup = null;
+        expect(context.getTreatment('exp_sb'), 1);
+        expect([for (final e in await h.publishExposures(context)) e.id], [1]);
+      }
+    });
+  }
+
+  test('a switchback served under another name separates that name\'s slots',
+      () async {
+    final context = await create([]);
+    context.setOverride('exp_alias', 1);
+    h.clock.now = anchor + 10;
+    ExperimentVariables serve(Experiment experiment) => ExperimentVariables()
+      ..data = experiment
+      ..variables = ownVariables;
+    final switchbackData = sb(2, hour);
+    final unit = asUnit(sb(2, hour))..id = 5;
+    context.setData(dataOf([asUnit(switchback(9, 'exp_alias', 2, hour))]));
+    final List<List<int>> ids = [];
+    for (final definition in [switchbackData, unit, null, unit, null]) {
+      context.lookup = (_, __) => definition == null ? null : serve(definition);
+      context.getTreatment('exp_alias');
+      ids.add([for (final e in await h.publishExposures(context)) e.id]);
+    }
+    expect(ids, [
+      [1],
+      [5],
+      [0],
+      [],
+      [0]
+    ]);
   });
 }

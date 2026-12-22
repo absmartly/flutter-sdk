@@ -1742,8 +1742,6 @@ void main() {
     context.getTreatment('exp_sb');
     expect(ContextCounters.customDefinitionChecks, 1);
 
-    // With a switchback installed, SDK-built definitions are still not
-    // checked on the switchback path.
     context.wrapInstalled = false;
     context.setData(
         dataOf([asUnit(sb(2, hour)), switchback(2, 'exp_other', 2, hour)]));
@@ -1928,8 +1926,6 @@ void main() {
     });
   }
 
-  // A visible read that ends a stale epoch, and with it the filtered interval
-  // (Q8): the next hidden read exposes its fallback once more, then nothing.
   test('a visible read after a stale epoch drop ends the filtered interval',
       () async {
     late _HookingContext context;
@@ -4482,7 +4478,6 @@ class _ScriptedContext extends Context {
   ExperimentVariables? Function(
       String name, ExperimentVariables? Function() lookUp)? lookup;
 
-  // Runs once, from the next getUnitHash.
   void Function()? onUnitHash;
   // Runs once, after the next getAssignment's super call.
   void Function(String name)? afterAssignment;
@@ -4920,7 +4915,6 @@ class _HookingContext extends Context {
         hookIn == 'getVariableAssignment') {
       onLookup?.call(this);
     }
-    // The hook may hide the experiment from this lookup on.
     return hideExperiment ? null : super.getExperiment(experimentName);
   }
 

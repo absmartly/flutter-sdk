@@ -1226,21 +1226,14 @@ class Context {
         const DeepCollectionEquality().equals(a, installed._unitIdentity);
   }
 
-  // An epoch is stale once the installed definition is absent, not
-  // switchback, or carries a different generation. Every identity transition,
-  // including an intermediate unit or removed state that was never looked up,
-  // assigns a fresh generation, so a stale epoch never matches a later
-  // identical definition.
+  // An epoch is stale once a switchback of another generation is read. Every
+  // identity transition, including an intermediate unit or removed state that
+  // was never looked up, assigns a fresh generation, so a stale epoch never
+  // matches a later identical definition.
   bool _isSwitchbackEpochStale(
-      final String experimentName, final ExperimentVariables? entry) {
-    if (_switchbackEpochs.isEmpty) {
-      return false;
-    }
+      final String experimentName, final ExperimentVariables entry) {
     final _SwitchbackEpoch? epoch = _switchbackEpochs[experimentName];
-    return epoch != null &&
-        (entry == null ||
-            !entry._switchback ||
-            epoch.generation != entry._switchbackGeneration);
+    return epoch != null && epoch.generation != entry._switchbackGeneration;
   }
 
   void _dropSwitchbackEpoch(final String experimentName) {
@@ -1249,21 +1242,19 @@ class Context {
       for (final int period in epoch.periods) {
         assignmentCache_.remove(_switchbackCacheKey(experimentName, period));
       }
-      final String unscheduled = _unscheduledCacheKey(experimentName);
-      if (assignmentCache_[unscheduled]?._switchback == true) {
-        assignmentCache_.remove(unscheduled);
-      }
-      // The public cache's bare-name entry may have replaced our switchback
-      // slot with a caller-owned override.
-      if (assignmentCache_[experimentName]?._switchback == true) {
-        assignmentCache_.remove(experimentName);
-      }
+      assignmentCache_.remove(_unscheduledCacheKey(experimentName));
     }
   }
 
   static String _switchbackCacheKey(
           final String experimentName, final int periodIndex) =>
       '$experimentName$_switchbackKeySeparator$periodIndex';
+
+  // The slot of a switchback before its anchor or with an unservable
+  // schedule. The bare name is never a switchback's: it holds a unit decision
+  // or a caller-owned assignment.
+  static String _unscheduledCacheKey(final String experimentName) =>
+      '$experimentName${_switchbackKeySeparator}unscheduled';
 
   // Records a switchback resolution under the current epoch. At most
   // _switchbackRetainedPeriods period indices are kept; the lowest index other
@@ -1713,19 +1704,13 @@ class Context {
       final int resolutionsBefore = _resolutions;
       ExperimentVariables? experiment = getExperiment(experimentName);
       final bool reinstalled = !identical(beforeIndex, _sdkIndex);
-      final bool hasFallback =
-          _filteredNames.isNotEmpty && _filteredNames.contains(experimentName);
-      // A visible lookup ends the filtered interval, even on a unit cache hit.
-      if (hasFallback && experiment != null) {
-        _endFilteredInterval(experimentName);
-      }
-      // Without an install during the lookup and without switchbacks, a
-      // unit slot is checked exactly as in 2.x.
+      // Without an install during the lookup, a name that was never a
+      // switchback's has the one unit slot, checked exactly as in 2.x.
       // A definition the SDK did not build may still be a switchback (see
       // _withGrid); one it built carries its grid.
       if (!reinstalled &&
-          !hasFallback &&
-          !_hasSwitchbacks &&
+          (_switchbackNames.isEmpty ||
+              !_switchbackNames.contains(experimentName)) &&
           (experiment == null ||
               (!experiment._switchback && !_isCustomSwitchback(experiment)))) {
         ContextCounters.unitLookupChecks++;
@@ -1743,6 +1728,27 @@ class Context {
       }
       experiment = _withGrid(experiment);
       final ExperimentVariables? current = _sdkIndex[experimentName];
+      final bool servesSwitchback =
+          experiment != null && experiment._switchback;
+      final bool servesInstalled =
+          servesSwitchback && identical(experiment._grid, current?._grid);
+      // Installing or serving a switchback separated its own name's slots.
+      if (servesSwitchback &&
+          !servesInstalled &&
+          experiment.data.name != experimentName) {
+        _separateSlots(experimentName);
+      }
+      final bool separateSlots =
+          servesSwitchback || _switchbackNames.contains(experimentName);
+      if (experiment != null) {
+        // A visible read ends the hidden interval, whichever slot serves it.
+        if (_hiddenFallbacks.isNotEmpty) {
+          _hiddenFallbacks.remove(experimentName);
+        }
+      } else if (separateSlots) {
+        return _getHiddenAssignment(experimentName, beforeIndex[experimentName],
+            current, unitSnapshot, custom, override);
+      }
       // A lookup that installed data is read under the definition it looked
       // up before, as 2.x read the returned one, unless it returned the
       // installed switchback (possibly wrapped or copied): then its slots,
@@ -1750,25 +1756,25 @@ class Context {
       // A switchback served with a grid of its own was derived under the
       // data installed now, so it is read under that too, unless it is a
       // copy of the definition installed before.
-      final ExperimentVariables? installed = experiment != null &&
-              experiment._switchback &&
-              identical(experiment._grid, current?._grid)
+      final ExperimentVariables? installed = servesInstalled
           ? current
           : reinstalled
               ? _installedFor(experiment, current, beforeIndex[experimentName])
-              : beforeIndex[experimentName];
+              : current;
       Assignment? rejected;
-      // A unit experiment a lookup that installed data returned is checked
-      // against its cached decision, even over a switchback installed before.
-      if ((experiment == null ? !hasFallback : !experiment._switchback) &&
-          (installed?._switchback != true ||
-              (reinstalled && experiment != null))) {
+      if (experiment == null || !experiment._switchback) {
         final Assignment? cached = unitSnapshot;
         // Checked against the definition the lookup returned, as in 2.x,
-        // even when the lookup installed new data: returning the slot does
-        // not write it to the new install.
-        if (cached != null && !cached._switchback) {
+        // even when the lookup installed new data.
+        if (cached != null &&
+            !cached._switchback &&
+            !(separateSlots && _isHiddenResult(cached))) {
           if (_isUnitAssignmentCurrent(cached, custom, override, experiment)) {
+            // The install may have dropped it: the next read of the same
+            // definition finds it again.
+            if (separateSlots && reinstalled) {
+              assignmentCache_[experimentName] ??= cached;
+            }
             return cached;
           }
           rejected = cached;
@@ -1784,6 +1790,52 @@ class Context {
     } finally {
       --sdkCallDepth;
     }
+  }
+
+  // A read whose lookup answered null for a name that is, or was, a
+  // switchback's. One fallback serves the whole hidden interval, across clock
+  // periods and equivalent installs; it has its own slot, so it is never
+  // taken for a unit decision.
+  @pragma('vm:never-inline')
+  Assignment _getHiddenAssignment(
+      final String experimentName,
+      final ExperimentVariables? before,
+      final ExperimentVariables? current,
+      final Assignment? unitSnapshot,
+      final int? custom,
+      final int? override) {
+    // A caller-owned assignment serves the name whatever the lookup hides.
+    // With nothing installed there is nothing to hide: the cached decision
+    // still serves the name, as in 2.x.
+    if (unitSnapshot != null &&
+        (unitSnapshot is! _SdkAssignment || current == null) &&
+        _isUnitAssignmentCurrent(unitSnapshot, custom, override, null)) {
+      return unitSnapshot;
+    }
+    final _HiddenFallback? held = _hiddenFallbacks[experimentName];
+    if (held != null &&
+        held.generation == before?._switchbackGeneration &&
+        _isUnitAssignmentCurrent(held.assignment, custom, override, null)) {
+      return held.assignment;
+    }
+    final _SdkAssignment assignment = _SdkAssignment()
+      ..resolution = ++_resolutions
+      ..name = experimentName
+      ..eligible = true
+      .._attrsSeq = _attrsSeq;
+    if (override != null) {
+      assignment
+        ..overridden = true
+        ..variant = override;
+    }
+    // A lookup that replaced the definition keeps the fallback a read under
+    // the new one already cached.
+    if (held == null ||
+        before?._switchbackGeneration == current?._switchbackGeneration) {
+      _hiddenFallbacks[experimentName] =
+          _HiddenFallback(assignment, current?._switchbackGeneration);
+    }
+    return assignment;
   }
 
   // The definition a lookup that installed data is read under: the current
@@ -1837,14 +1889,12 @@ class Context {
     // They are rebuilt only when one of their inputs changed, so a warm read
     // through an override builds nothing.
     final _ServedSwitchback? held = _servedSwitchbacks[data.name];
-    final int? installedGeneration = current?._switchbackGeneration;
     final _ServedSwitchback served;
-    if (held != null &&
-        held.installedGeneration == installedGeneration &&
-        held.matches(data, _environmentName)) {
+    if (held != null && held.matches(data, _environmentName)) {
       served = held;
     } else {
       ContextCounters.servedGridBuilds++;
+      _separateSlots(data.name);
       final _SwitchbackGrid grid = _SwitchbackGrid(data);
       final ExperimentVariables built = ExperimentVariables()
         ..data = data
@@ -1860,14 +1910,12 @@ class Context {
       // a changed one, or one read across an install, starts afresh, as a
       // unit experiment an override serves is exposed again after a refresh
       // in 2.x.
-      final ExperimentVariables? installed = _sdkIndex[data.name];
-      if (installed != null && _sameSwitchbackIdentity(installed, built)) {
+      if (current != null && _sameSwitchbackIdentity(current, built)) {
         built
-          .._grid = installed._grid
-          .._switchbackSources = installed._switchbackSources
-          .._switchbackGeneration = installed._switchbackGeneration;
+          .._grid = current._grid
+          .._switchbackSources = current._switchbackSources
+          .._switchbackGeneration = current._switchbackGeneration;
       } else if (held != null &&
-          held.installedGeneration == installedGeneration &&
           _sameSwitchbackIdentity(held.definition, built)) {
         built
           .._grid = held.definition._grid
@@ -1876,8 +1924,7 @@ class Context {
       } else {
         built._switchbackGeneration = ++_switchbackGenerationCounter;
       }
-      served = _ServedSwitchback(
-          built, grid, data, _environmentName, installedGeneration);
+      served = _ServedSwitchback(built, grid, data, _environmentName);
       _servedSwitchbacks[data.name] = served;
     }
     final ExperimentVariables definition = served.definition;
@@ -1904,10 +1951,31 @@ class Context {
 
   int _resolutions = 0;
 
-  final Set<String> _filteredNames = {};
+  // Every name a switchback was installed or served under. From then on its
+  // unit, pre-anchor, scheduled and hidden results have separate slots.
+  final Set<String> _switchbackNames = {};
+
+  // A null lookup's result cached while the name had one slot is not a unit
+  // decision, so it does not stay in the unit slot.
+  @pragma('vm:never-inline')
+  void _separateSlots(final String experimentName) {
+    if (_switchbackNames.add(experimentName)) {
+      final Assignment? cached = assignmentCache_[experimentName];
+      if (cached != null && _isHiddenResult(cached)) {
+        assignmentCache_.remove(experimentName);
+      }
+    }
+  }
+
+  static bool _isHiddenResult(final Assignment assignment) =>
+      assignment is _SdkAssignment && assignment.unitType == null;
+
+  // Per name, the result of the hidden interval in progress.
+  final Map<String, _HiddenFallback> _hiddenFallbacks = {};
 
   // Per name, the definition last served for a switchback only an override
-  // carried to a read, holding the generation its slots belong to.
+  // carried to a read, holding the generation its slots belong to. Kept while
+  // the installed definition of the name is unchanged.
   final Map<String, _ServedSwitchback> _servedSwitchbacks = {};
 
   int? _lookupNow;
@@ -1930,17 +1998,15 @@ class Context {
 
     // A switchback reads the clock once per resolution: the reading selects
     // the period slot and stamps the exposure (see _queueExposure). Each
-    // period has its own slot, keyed by name + U+001F + period index; the
-    // bare name ordinarily holds a unit or an unscheduled switchback. If
-    // both are served under the same name, the latter has a separate slot.
+    // period has its own slot, keyed by name + U+001F + period index.
     int? periodIndex;
     String cacheKey = experimentName;
     if (experiment != null && experiment._switchback) {
       now ??= clock_.millis();
       periodIndex = _currentSwitchbackPeriod(experiment, now);
-      if (periodIndex != null) {
-        cacheKey = _switchbackCacheKey(experimentName, periodIndex);
-      }
+      cacheKey = periodIndex != null
+          ? _switchbackCacheKey(experimentName, periodIndex)
+          : _unscheduledCacheKey(experimentName);
     }
     bool isInstalledEpoch() {
       final ExperimentVariables? current = _sdkIndex[experimentName];
@@ -1952,45 +2018,22 @@ class Context {
               current._switchbackGeneration == installed._switchbackGeneration);
     }
 
-    // A hidden switchback fallback belongs to a continuous filtered interval,
-    // not to a visible unit or to a clock period. A hidden lookup that installs
-    // data may reuse the old fallback, but must not overwrite one that a read
-    // under the replacement has already cached.
-    final bool filtered = experiment == null &&
-        (installed?._switchback == true ||
-            _filteredNames.contains(experimentName));
     final bool canUseCache = isInstalledEpoch();
-    if (filtered) {
-      cacheKey = _filteredCacheKey(experimentName);
-    } else if (canUseCache &&
-        _isSwitchbackEpochStale(
-            experimentName,
-            experiment != null && experiment._switchback
-                ? experiment
-                : _sdkIndex[experimentName])) {
-      _dropSwitchbackEpoch(experimentName);
-    }
-
-    final int generation = installed?._switchbackGeneration ?? 0;
-    if (!filtered && experiment?._switchback == true && periodIndex == null) {
-      final String separate = _unscheduledCacheKey(experimentName);
-      if (assignmentCache_.containsKey(separate)) {
-        cacheKey = separate;
-      }
-    }
     Assignment? cached;
-    if (canUseCache || installed?._switchback == true) {
-      final Assignment? held = assignmentCache_[cacheKey];
-      if (filtered) {
-        if (held != null && _filteredGenerations[held] == generation) {
-          cached = held;
-        } else if (held != null && canUseCache) {
-          _endFilteredInterval(experimentName);
-        }
-      } else if (canUseCache ||
-          _switchbackEpochs[experimentName]?.generation == generation) {
-        cached = held;
+    if (experiment != null && experiment._switchback) {
+      if (canUseCache && _isSwitchbackEpochStale(experimentName, experiment)) {
+        _dropSwitchbackEpoch(experimentName);
       }
+      // A lookup may return the switchback definition it read before an
+      // install it made: that generation's slots serve it while still held.
+      if (canUseCache ||
+          (installed != null &&
+              _switchbackEpochs[experimentName]?.generation ==
+                  installed._switchbackGeneration)) {
+        cached = assignmentCache_[cacheKey];
+      }
+    } else if (canUseCache) {
+      cached = assignmentCache_[cacheKey];
     }
     if (cached != null && !identical(cached, rejected)) {
       if (_isAssignmentCurrent(cached, custom, override, experiment)) {
@@ -2161,16 +2204,7 @@ class Context {
             resolutionsBefore != null &&
             cached.resolution > resolutionsBefore &&
             identical(assignmentCache_[cacheKey], cached);
-    if (filtered) {
-      final currentGeneration =
-          _sdkIndex[experimentName]?._switchbackGeneration ?? 0;
-      final held = assignmentCache_[cacheKey];
-      if (!replacedBeforeWrite && (isInstalledEpoch() || held == null)) {
-        _filteredGenerations[assignment] = currentGeneration;
-        _filteredNames.add(experimentName);
-        assignmentCache_[cacheKey] = assignment;
-      }
-    } else if (canUseCache && isInstalledEpoch() && !replacedBeforeWrite) {
+    if (canUseCache && isInstalledEpoch() && !replacedBeforeWrite) {
       final Assignment? newer = assignmentCache_[cacheKey];
       if (experiment != null &&
           experiment._switchback &&
@@ -2188,7 +2222,6 @@ class Context {
           return assignment;
         }
       }
-      _preserveUnscheduledSlot(experimentName, experiment, cacheKey);
       assignmentCache_[cacheKey] = assignment;
       if (experiment != null && experiment._switchback) {
         _retainSwitchbackPeriod(experimentName, experiment, periodIndex);
@@ -2202,36 +2235,6 @@ class Context {
     }
 
     return assignment;
-  }
-
-  void _preserveUnscheduledSlot(final String name,
-      final ExperimentVariables? experiment, final String cacheKey) {
-    if (experiment == null ||
-        experiment._switchback ||
-        cacheKey != name ||
-        _sdkIndex[name]?._switchback != true) {
-      return;
-    }
-    final Assignment? prior = assignmentCache_[name];
-    if (prior != null && prior._switchback) {
-      assignmentCache_[_unscheduledCacheKey(name)] = prior;
-    }
-  }
-
-  static String _filteredCacheKey(final String name) =>
-      '$name${_switchbackKeySeparator}filtered';
-
-  static String _unscheduledCacheKey(final String name) =>
-      '$name${_switchbackKeySeparator}unscheduled';
-
-  @pragma('vm:never-inline')
-  void _endFilteredInterval(final String experimentName) {
-    _filteredNames.remove(experimentName);
-    final String key = _filteredCacheKey(experimentName);
-    final Assignment? fallback = assignmentCache_[key];
-    if (fallback != null && _filteredGenerations[fallback] != null) {
-      assignmentCache_.remove(key);
-    }
   }
 
   // A switchback slot is shared by the installed definition and the wrappers
@@ -2667,51 +2670,54 @@ class Context {
             : ++_switchbackGenerationCounter;
       }
 
+      final Map<String, ExperimentVariables> previousIndex = _sdkIndex;
       index_ = _sdkIndex = index;
       indexVariables_ = _sdkIndexVariables = indexVariables;
       _holdoutKeys = holdoutKeys;
       _hasHoldoutKeys = holdoutKeys.isNotEmpty;
       data_ = data;
-      _hasSwitchbacks = index.values.any((entry) => entry._switchback);
+      _hasSwitchbacks = false;
+      for (final ExperimentVariables installed in index.values) {
+        if (installed._switchback) {
+          _hasSwitchbacks = true;
+          _separateSlots(installed.data.name);
+        }
+      }
       _dataGeneration++;
 
-      // A switchback no longer in the data is not looked up again, so its slots
-      // are dropped now rather than lazily on its next resolution.
-      if (_switchbackEpochs.isNotEmpty) {
-        for (final String experimentName in _switchbackEpochs.keys
-            .where((name) => !index.containsKey(name))
-            .toList()) {
-          _dropSwitchbackEpoch(experimentName);
+      // What was served under a name belongs to its installed definition, or
+      // to the absence of one: an equivalent install keeps it all.
+      final Set<String> unchanged = {};
+      for (final String name in _switchbackNames) {
+        if (previousIndex[name]?._switchbackGeneration ==
+            index[name]?._switchbackGeneration) {
+          unchanged.add(name);
+          continue;
+        }
+        _hiddenFallbacks.remove(name);
+        _servedSwitchbacks.remove(name);
+        // An installed switchback's slots are dropped when it is next read; a
+        // removed one is not looked up again.
+        if (!index.containsKey(name)) {
+          _dropSwitchbackEpoch(name);
         }
       }
 
       assignmentCache_.removeWhere((experimentName, assignment) {
         // Switchback slots are revalidated on their next resolution, which
         // keeps a slot's cluster key when only its traffic or rules changed.
-        final int? fallbackGeneration = _filteredGenerations[assignment];
-        if (fallbackGeneration != null) {
-          final int? installedGeneration =
-              index[assignment.name]?._switchbackGeneration;
-          if (installedGeneration != null &&
-              installedGeneration == fallbackGeneration) {
-            return false;
-          }
-          return true;
-        }
-        final ExperimentVariables? experiment = index[experimentName];
-        if (assignment.overridden || assignment._switchback) {
+        if (assignment.overridden ||
+            assignment._switchback ||
+            unchanged.contains(experimentName)) {
           return false;
         }
+        final ExperimentVariables? experiment = index[experimentName];
         if (experiment == null) {
           return assignment.assigned || assignment._ruleOverride;
         }
         return !_experimentMatches(experiment, assignment);
       });
 
-      _filteredNames.removeWhere((name) {
-        final fallback = assignmentCache_[_filteredCacheKey(name)];
-        return fallback == null || _filteredGenerations[fallback] == null;
-      });
       setRefreshTimer();
     } finally {
       --sdkCallDepth;
@@ -3038,7 +3044,6 @@ class ExperimentVariables {
   // Carried over from the previous install while the switchback (or unit
   // experiment) identity is unchanged, otherwise a fresh value.
   int _switchbackGeneration = 0;
-  // Built by setData, not by an override.
   bool _built = false;
   // A unit experiment's identity when installed (see _sameUnitIdentity).
   List<Object?>? _unitIdentity;
@@ -3116,8 +3121,8 @@ class _SwitchbackGrid {
 // A switchback an override served, with the inputs its grid, rule key and
 // schedule were derived from, so an unchanged definition reuses them.
 class _ServedSwitchback {
-  _ServedSwitchback(this.definition, this.inputs, final Experiment data,
-      this.environment, this.installedGeneration)
+  _ServedSwitchback(
+      this.definition, this.inputs, final Experiment data, this.environment)
       : rules = data.assignmentRules,
         variantCount = data.variants.length,
         seedHi = data.seedHi,
@@ -3130,9 +3135,6 @@ class _ServedSwitchback {
   // its slots.
   final _SwitchbackGrid inputs;
   final String? environment;
-  // The installed definition's generation when this was derived; another
-  // install may change which grid this definition shares.
-  final int? installedGeneration;
   final String? rules;
   // Equal rule strings already compared, so a definition decoded again for
   // each lookup compares by identity once each of them has been seen.
@@ -3188,6 +3190,14 @@ class _ServedSwitchback {
     _equalRulesNext = (_equalRulesNext + 1) % _equalRules.length;
     return true;
   }
+}
+
+class _HiddenFallback {
+  _HiddenFallback(this.assignment, this.generation);
+
+  final Assignment assignment;
+  // The installed definition's generation; null when nothing is installed.
+  final int? generation;
 }
 
 class _SwitchbackEpoch {
@@ -3313,14 +3323,12 @@ SwitchbackResolution? switchbackResolutionForTest(
   final int? period = experiment != null && experiment._switchback
       ? Context._currentSwitchbackPeriod(experiment, context.clock_.millis())
       : null;
-  final Assignment? assignment = period == null
-      ? (experiment?._switchback == true
-          ? context.assignmentCache_[
-                  Context._unscheduledCacheKey(experimentName)] ??
-              context.assignmentCache_[experimentName]
-          : context.assignmentCache_[experimentName])
-      : context.assignmentCache_[
-          Context._switchbackCacheKey(experimentName, period)];
+  final Assignment? assignment =
+      context.assignmentCache_[experiment == null || !experiment._switchback
+          ? experimentName
+          : period == null
+              ? Context._unscheduledCacheKey(experimentName)
+              : Context._switchbackCacheKey(experimentName, period)];
   if (assignment == null) {
     return null;
   }
@@ -3482,10 +3490,6 @@ class _Guard {
     _length = frameStart;
   }
 }
-
-// Only SDK-created filtered fallbacks carry a generation. The public cache
-// can also contain assignments implemented outside this library.
-final Expando<int> _filteredGenerations = Expando<int>();
 
 final Expando<_Guard> _guards = Expando<_Guard>();
 

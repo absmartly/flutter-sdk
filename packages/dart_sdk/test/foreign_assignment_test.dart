@@ -109,16 +109,37 @@ void main() {
     expect(context.assignmentCache_['exp_sb'], same(assignment));
   });
 
-  test('retiring a switchback clears its SDK-owned bare-name slot', () async {
+  test('retiring a pre-anchor switchback clears its slot', () async {
     final h = Harness(now: anchor - 1);
     final context = await h.create(dataOf([sb(2, hour)]));
     context.setOverride('exp_sb', 1);
     expect(context.getTreatment('exp_sb'), 1);
-    expect(context.assignmentCache_.containsKey('exp_sb'), isTrue);
+    expect(context.assignmentCache_, hasLength(1));
+    expect(context.assignmentCache_.containsKey('exp_sb'), isFalse);
 
     await h.refreshTo(context, []);
 
     expect(context.assignmentCache_, isEmpty);
+  });
+
+  test('a pre-anchor switchback leaves an external override in place',
+      () async {
+    final h = Harness(now: anchor - 1);
+    final context = await h.create(dataOf([sb(2, hour)..fullOnVariant = 1]));
+    final assignment = _ExternalAssignment()..overridden = true;
+    context.assignmentCache_['exp_sb'] = assignment;
+
+    expect(context.getTreatment('exp_sb'), 1);
+    expect(await h.publishExposures(context), hasLength(1));
+    expect(context.getTreatment('exp_sb'), 1);
+    expect(await h.publishExposures(context), isEmpty);
+    expect(context.assignmentCache_['exp_sb'], same(assignment));
+
+    await h.refreshTo(context, []);
+    context.setOverride('exp_sb', assignment.variant);
+    expect(context.getTreatment('exp_sb'), 7);
+    expect(await h.publishExposures(context), isEmpty);
+    expect(context.assignmentCache_['exp_sb'], same(assignment));
   });
 
   test('adding an unrelated unit preserves external cached assignments',

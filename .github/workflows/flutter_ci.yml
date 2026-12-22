@@ -140,6 +140,7 @@ jobs:
           test/foreign_assignment_test.dart
           test/served_switchback_review_test.dart
           test/switchback_view_test.dart
+          test/switchback_transition_test.dart
         working-directory: packages/dart_sdk
 
   test_min_sdk:
