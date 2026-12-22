@@ -871,4 +871,112 @@ void main() {
       [0]
     ]);
   });
+
+  test('a hidden fallback follows a changed override and exposes it once',
+      () async {
+    final context = await create([sb(2, hour)]);
+    h.clock.now = anchor + 10;
+    context.lookup = (_, __) => null;
+    final first = context.getTreatment('exp_sb');
+    expect(first, 0);
+    final published = (await h.publishExposures(context)).single;
+    expect([
+      published.id,
+      published.unit,
+      published.assigned,
+      published.eligible,
+      published.overridden
+    ], [
+      0,
+      null,
+      false,
+      true,
+      false
+    ]);
+    for (final int override in [1, 0]) {
+      context.setOverride('exp_sb', override);
+      expect(context.getTreatment('exp_sb'), override);
+      expect(await h.publishExposures(context), hasLength(1));
+      expect(context.getTreatment('exp_sb'), override);
+      expect(await h.publishExposures(context), isEmpty);
+    }
+  });
+
+  test('a caller entry an installing lookup writes is kept', () async {
+    final context = await create([sb(2, hour)]);
+    h.clock.now = anchor + 10;
+    final unit = asUnit(sb(2, hour))
+      ..id = 5
+      ..fullOnVariant = 1;
+    ExperimentVariables serveUnit() => ExperimentVariables()
+      ..data = unit
+      ..variables = ownVariables;
+    context.lookup = (_, __) => serveUnit();
+    context.getTreatment('exp_sb');
+    final Assignment own = Assignment()
+      ..name = 'exp_sb'
+      ..variant = 1
+      ..overridden = true;
+    context.lookup = (_, __) {
+      context.setData(dataOf([sb(2, 2 * hour)]));
+      context.assignmentCache_['exp_sb'] = own;
+      return serveUnit();
+    };
+    context.getTreatment('exp_sb');
+    expect(context.assignmentCache_['exp_sb'], same(own));
+  });
+
+  test('a unit replaced by its own lookup is not written back, as in 2.x',
+      () async {
+    final context = await create([asUnit(sb(2, hour))..fullOnVariant = 1]);
+    context.getTreatment('exp_sb');
+    context.lookup = (_, lookUp) {
+      final ExperimentVariables? before = lookUp();
+      context.lookup = null;
+      context.setData(dataOf([
+        asUnit(sb(2, hour))
+          ..id = 9
+          ..fullOnVariant = 1
+      ]));
+      return before;
+    };
+    context.getTreatment('exp_sb');
+    expect(context.assignmentCache_, isEmpty);
+  });
+
+  test('variable reads read no clock once no switchback is installed',
+      () async {
+    final context = await h.create(dataOf([sb(2, hour)]));
+    context.setData(dataOf([asUnit(sb(2, hour))]));
+    context.getVariableValue('sb.arm', -1);
+    context.setAttribute('unrelated', 1);
+    final int reads = h.clock.reads;
+    context.getVariableValue('sb.arm', -1);
+    expect(h.clock.reads, reads);
+  });
+
+  for (final between in ['unit', 'hidden']) {
+    test('a replaced switchback is exposed afresh after a $between read',
+        () async {
+      final context = await create([sb(2, hour)..fullOnVariant = 1]);
+      h.clock.now = anchor + 10;
+      final ExperimentVariables? kept = context.index_['exp_sb'];
+      expect(context.getTreatment('exp_sb'), 1);
+      expect(await h.publishExposures(context), hasLength(1));
+      context.setData(dataOf([
+        asUnit(sb(2, hour))
+          ..id = 5
+          ..fullOnVariant = 1
+      ]));
+      context.lookup =
+          between == 'hidden' ? (_, __) => null : (_, lookUp) => lookUp();
+      context.getTreatment('exp_sb');
+      expect(await h.publishExposures(context), hasLength(1));
+      context.lookup = (_, __) => kept;
+      expect(context.getTreatment('exp_sb'), 1);
+      expect([for (final e in await h.publishExposures(context)) e.id], [1]);
+      expect(context.getTreatment('exp_sb'), 1);
+      expect(await h.publishExposures(context), isEmpty);
+    });
+  }
 }

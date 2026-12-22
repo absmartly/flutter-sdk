@@ -142,6 +142,18 @@ void main() {
     expect(context.assignmentCache_['exp_sb'], same(assignment));
   });
 
+  test('a name that becomes a switchback keeps an external assignment',
+      () async {
+    final h = Harness();
+    final context = await h.create(dataOf([]));
+    final assignment = _ExternalAssignment()
+      ..unitType = null
+      ..overridden = true;
+    context.assignmentCache_['exp_sb'] = assignment;
+    await h.refreshTo(context, [sb(2, hour)]);
+    expect(context.assignmentCache_['exp_sb'], same(assignment));
+  });
+
   test('adding an unrelated unit preserves external cached assignments',
       () async {
     final h = Harness();

@@ -2388,7 +2388,7 @@ void main() {
     expect(context.getPendingCount(), 3);
   });
 
-  // The pre-anchor bare-name slot shares the lifecycle of the period slots.
+  // The pre-anchor slot shares the lifecycle of the period slots.
   test('preAnchorSlotIsDroppedWhenTheGridChanges', () async {
     final gridA = sb(2, hour)..switchbackStartAt = anchor + 10 * hour;
     final context = await h.create(dataOf([gridA]));
@@ -2773,7 +2773,7 @@ void main() {
     expect(ContextCounters.ruleEvaluations, 2);
   });
 
-  // A pre-anchor switchback slot under the bare name is never served once a
+  // A pre-anchor switchback slot is never served once a
   // refresh turns the experiment into a unit experiment with the same grid
   // fields.
   test('aPreAnchorSlotIsNotReusedByTheUnitExperimentThatReplacesIt', () async {

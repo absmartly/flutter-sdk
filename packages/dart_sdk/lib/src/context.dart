@@ -1709,10 +1709,10 @@ class Context {
       // A definition the SDK did not build may still be a switchback (see
       // _withGrid); one it built carries its grid.
       if (!reinstalled &&
+          (experiment == null || !experiment._switchback) &&
           (_switchbackNames.isEmpty ||
               !_switchbackNames.contains(experimentName)) &&
-          (experiment == null ||
-              (!experiment._switchback && !_isCustomSwitchback(experiment)))) {
+          (experiment == null || !_isCustomSwitchback(experiment))) {
         ContextCounters.unitLookupChecks++;
         final Assignment? cached = unitSnapshot;
         Assignment? rejected;
@@ -1740,6 +1740,11 @@ class Context {
       }
       final bool separateSlots =
           servesSwitchback || _switchbackNames.contains(experimentName);
+      if (separateSlots &&
+          !servesSwitchback &&
+          _switchbackEpochs[experimentName]?.replaced == true) {
+        _dropSwitchbackEpoch(experimentName);
+      }
       if (experiment != null) {
         // A visible read ends the hidden interval, whichever slot serves it.
         if (_hiddenFallbacks.isNotEmpty) {
@@ -2232,9 +2237,33 @@ class Context {
       if (newer == null || identical(newer, rejected)) {
         assignmentCache_[experimentName] = assignment;
       }
+    } else if (!canUseCache && experiment != null) {
+      _cacheReplacedSwitchback(
+          experimentName, experiment, cacheKey, assignment);
     }
 
     return assignment;
+  }
+
+  // Caches the switchback a lookup returned after replacing it, so the next
+  // read of it finds its exposure, unless a read under the replacement
+  // already cached slots of its own.
+  @pragma('vm:never-inline')
+  void _cacheReplacedSwitchback(
+      final String experimentName,
+      final ExperimentVariables experiment,
+      final String cacheKey,
+      final Assignment assignment) {
+    final _SwitchbackEpoch? epoch = _switchbackEpochs[experimentName];
+    if (epoch != null && epoch.generation != experiment._switchbackGeneration) {
+      if (!epoch.replaced) {
+        return;
+      }
+      _dropSwitchbackEpoch(experimentName);
+    }
+    assignmentCache_[cacheKey] = assignment;
+    _retainSwitchbackPeriod(experimentName, experiment,
+        _currentSwitchbackPeriod(experiment, assignment._resolvedAt));
   }
 
   // A switchback slot is shared by the installed definition and the wrappers
@@ -2696,9 +2725,11 @@ class Context {
         }
         _hiddenFallbacks.remove(name);
         _servedSwitchbacks.remove(name);
-        // An installed switchback's slots are dropped when it is next read; a
-        // removed one is not looked up again.
-        if (!index.containsKey(name)) {
+        // The lookup making this install may still return the replaced
+        // switchback, so its slots last until something else is read.
+        if (index.containsKey(name)) {
+          _switchbackEpochs[name]?.replaced = true;
+        } else {
           _dropSwitchbackEpoch(name);
         }
       }
@@ -3114,10 +3145,6 @@ class _SwitchbackGrid {
       value == null ? null : List.unmodifiable(value);
 }
 
-// Lifecycle of one switchback experiment's cache slots: the bare-name slot
-// (pre-anchor or an unservable grid) and its period slots, all created under
-// one switchback generation. Indices from different generations are never
-// compared: a changed start or period length re-maps them.
 // A switchback an override served, with the inputs its grid, rule key and
 // schedule were derived from, so an unchanged definition reuses them.
 class _ServedSwitchback {
@@ -3200,10 +3227,16 @@ class _HiddenFallback {
   final int? generation;
 }
 
+// Lifecycle of one switchback experiment's cache slots: the unscheduled slot
+// (pre-anchor or an unservable grid) and its period slots, all created under
+// one switchback generation. Indices from different generations are never
+// compared: a changed start or period length re-maps them.
 class _SwitchbackEpoch {
   _SwitchbackEpoch(this.generation);
 
   final int generation;
+  // Whether the installed definition changed since.
+  bool replaced = false;
   // Sorted ascending; at most _switchbackRetainedPeriods entries.
   final List<int> periods = [];
 }

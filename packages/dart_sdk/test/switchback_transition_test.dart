@@ -18,7 +18,19 @@ import 'package:test/test.dart';
 
 import 'switchback_test_support.dart';
 
-enum Read { unit, preAnchor, scheduled, nextPeriod, hidden }
+enum Read {
+  unit,
+  preAnchor,
+  scheduled,
+  nextPeriod,
+  hidden,
+  // The switchback installed first, kept by the lookup, whatever is installed
+  // now; and another switchback the lookup serves.
+  heldPreAnchor,
+  heldScheduled,
+  otherPreAnchor,
+  otherScheduled
+}
 
 enum Install { none, equivalent, replace, flip, remove }
 
@@ -41,6 +53,9 @@ class Step {
 
 const int servedUnitId = 5;
 const int servedSwitchbackId = 6;
+const int otherSwitchbackId = 7;
+// The id installed first; each replacement takes the next one.
+const int firstId = 100;
 
 class _Lookup extends Context {
   _Lookup(
@@ -117,29 +132,81 @@ ExperimentVariables served(Experiment experiment) => ExperimentVariables()
 // - a hidden interval exposes one fallback, and a visible read ends it;
 // - a changed installed definition exposes every decision afresh, but a read
 //   whose own lookup changed it keeps an exposed decision of the unit served;
+// - a name holds the slots of one switchback: reading another definition of it
+//   starts afresh, and so does the replaced one after anything else is read;
 // - an overridden unit decision outlives a change, and serves the name once
 //   nothing is installed, as in 2.x.
+int? switchbackId(Read read, Installed installed) {
+  switch (read) {
+    case Read.unit:
+    case Read.hidden:
+      return null;
+    case Read.preAnchor:
+    case Read.scheduled:
+    case Read.nextPeriod:
+      return installed.kind == Kind.switchback
+          ? installed.id
+          : servedSwitchbackId;
+    case Read.heldPreAnchor:
+    case Read.heldScheduled:
+      return firstId;
+    case Read.otherPreAnchor:
+    case Read.otherScheduled:
+      return otherSwitchbackId;
+  }
+}
+
+// -1 before the anchor, otherwise the period.
+int slotOf(Read read) {
+  switch (read) {
+    case Read.preAnchor:
+    case Read.heldPreAnchor:
+    case Read.otherPreAnchor:
+      return -1;
+    case Read.nextPeriod:
+      return 1;
+    default:
+      return 0;
+  }
+}
+
 class Model {
-  Model(this.installed, {required this.overridden, required this.timing});
+  Model(this.installed,
+      {required this.overridden, required this.timing, required this.copies});
 
   Installed installed;
   final bool overridden;
   final Timing timing;
+  // Whether the lookup rebuilds the definition it kept on every read.
+  final bool copies;
   int? unit;
-  final Set<Read> switchback = {};
+  // The switchback the slots belong to, the install a served one was read
+  // under, and the slots exposed.
+  int? epoch;
+  int epochInstall = 0;
+  bool replaced = false;
+  final Set<int> slots = {};
   bool hidden = false;
 
   int? read(Step step) {
     final Installed next = installed.after(step.install);
     final bool changed = next.id != installed.id;
+    final int previous = installed.id;
     installed = next;
     final int? unitBefore = unit;
     if (changed) {
-      switchback.clear();
       hidden = false;
+      replaced = true;
+      if (next.kind == Kind.absent) {
+        epoch = null;
+      }
       if (!overridden) {
         unit = null;
       }
+    }
+    final int? definition = switchbackId(step.read, next);
+    if (definition == null && replaced) {
+      epoch = null;
     }
     final int? kept = timing == Timing.before ? unit : unitBefore;
     switch (step.read) {
@@ -156,24 +223,41 @@ class Model {
         final bool exposes = overridden ? kept == null : kept != id;
         unit = id;
         return exposes ? id : null;
-      case Read.preAnchor:
-      case Read.scheduled:
-      case Read.nextPeriod:
+      default:
         hidden = false;
-        if (!switchback.add(step.read)) {
+        // A served definition belongs to the install it is served over. A
+        // rebuilt copy of the installed one is the installed one, also for the
+        // lookup that replaces it.
+        final bool copied = copies && definition != next.id;
+        if (copied &&
+            changed &&
+            timing == Timing.inLookup &&
+            definition == previous &&
+            epoch == definition &&
+            epochInstall == 0 &&
+            slots.contains(slotOf(step.read))) {
           return null;
         }
-        return next.kind == Kind.switchback ? next.id : servedSwitchbackId;
+        final int under = definition! >= firstId && !copied ? 0 : next.id;
+        if (epoch != definition || epochInstall != under) {
+          epoch = definition;
+          epochInstall = under;
+          replaced = false;
+          slots.clear();
+        }
+        return slots.add(slotOf(step.read)) ? definition : null;
     }
   }
 }
 
 Future<String?> mismatch(
-    Kind kind, bool overridden, Timing timing, List<Step> steps) async {
+    Kind kind, bool overridden, Timing timing, List<Step> steps,
+    {required bool copies}) async {
   final Harness h = Harness(now: anchor - 1);
   final Experiment servedUnit = unitOf(servedUnitId);
   final Experiment servedSwitchback = switchbackOf(servedSwitchbackId);
-  Installed installed = Installed(kind, 100);
+  final Experiment otherSwitchback = switchbackOf(otherSwitchbackId);
+  Installed installed = Installed(kind, firstId);
   late _Lookup context;
   await h.create(installed.data,
       subclass: (clock, config, data, provider, publisher, logger) =>
@@ -181,23 +265,15 @@ Future<String?> mismatch(
   if (overridden) {
     context.setOverride('exp_sb', 1);
   }
-  final Model model = Model(installed, overridden: overridden, timing: timing);
+  final ExperimentVariables? held = context.index_['exp_sb'];
+  final Model model =
+      Model(installed, overridden: overridden, timing: timing, copies: copies);
   final List<int?> expected = [];
   final List<int?> actual = [];
   for (final Step step in steps) {
-    switch (step.read) {
-      case Read.preAnchor:
-        h.clock.now = anchor - 1;
-        break;
-      case Read.scheduled:
-        h.clock.now = anchor + 10;
-        break;
-      case Read.nextPeriod:
-        h.clock.now = anchor + hour + 10;
-        break;
-      case Read.unit:
-      case Read.hidden:
-        break;
+    if (switchbackId(step.read, installed) != null) {
+      final int slot = slotOf(step.read);
+      h.clock.now = slot < 0 ? anchor - 1 : anchor + slot * hour + 10;
     }
     void install() {
       installed = installed.after(step.install);
@@ -225,6 +301,12 @@ Future<String?> mismatch(
           return installed.kind == Kind.switchback
               ? lookUp()
               : served(servedSwitchback);
+        case Read.heldPreAnchor:
+        case Read.heldScheduled:
+          return copies ? served(Experiment.fromMap(held!.data.toMap())) : held;
+        case Read.otherPreAnchor:
+        case Read.otherScheduled:
+          return served(otherSwitchback);
       }
     };
     expected.add(model.read(step));
@@ -261,11 +343,28 @@ void main() {
     Read.scheduled,
     Read.nextPeriod
   ];
-  final List<Step> reads = [for (final read in Read.values) Step(read)];
-  final List<Step> all = [
-    for (final read in Read.values)
-      for (final install in Install.values) Step(read, install)
-  ];
+  const List<Read> oneOfEach = [Read.unit, ...switchbackReads, Read.hidden];
+  List<Step> stepsOf(List<Read> reads, [List<Install>? installs]) => [
+        for (final read in reads)
+          for (final install in installs ?? [Install.none]) Step(read, install)
+      ];
+  final List<Step> reads = stepsOf(oneOfEach);
+  final List<Step> all = stepsOf(oneOfEach, Install.values);
+  // Two switchbacks under one name, one of them possibly replaced.
+  final List<Step> several = stepsOf([
+    Read.unit,
+    Read.preAnchor,
+    Read.scheduled,
+    Read.hidden,
+    Read.heldPreAnchor,
+    Read.heldScheduled,
+    Read.otherPreAnchor,
+    Read.otherScheduled
+  ], [
+    Install.none,
+    Install.replace,
+    Install.flip
+  ]);
   // A name that was never a switchback's keeps the one 2.x slot, so the other
   // tables start by serving one under it.
   Iterable<List<Step>> served(Kind kind, Iterable<List<Step>> sequences) sync* {
@@ -283,7 +382,7 @@ void main() {
     for (final Read first in [Read.unit, Read.hidden]) {
       for (final Step second in [
         for (final Read read in switchbackReads) Step(read),
-        for (final Read read in Read.values) Step(read, Install.flip)
+        ...stepsOf(oneOfEach, [Install.flip])
       ]) {
         for (final List<Step> rest in sequences(reads, 2)) {
           yield [Step(first), second, ...rest];
@@ -296,7 +395,11 @@ void main() {
     final Map<String, Iterable<List<Step>>> tables = {
       'three reads, any install': served(kind, sequences(all, 3)),
       'five reads, no install': served(kind, sequences(reads, 5)),
-      if (kind != Kind.switchback) 'becoming a switchback': becoming(),
+      if (kind == Kind.switchback)
+        for (final kept in ['kept', 'rebuilt'])
+          'several switchbacks, $kept': sequences(several, 3)
+      else
+        'becoming a switchback': becoming(),
     };
     for (final String table in tables.keys) {
       for (final bool overridden in [false, true]) {
@@ -309,8 +412,9 @@ void main() {
             int count = 0;
             for (final List<Step> steps in tables[table]!) {
               ++count;
-              final String? failure =
-                  await mismatch(kind, overridden, timing, steps);
+              final String? failure = await mismatch(
+                  kind, overridden, timing, steps,
+                  copies: table.endsWith('rebuilt'));
               if (failure != null) {
                 failures.add(failure);
               }
