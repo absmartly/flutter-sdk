@@ -10,16 +10,20 @@ import 'package:test/test.dart';
 import 'switchback_test_support.dart';
 
 const int experiments = 24;
+// Unit experiments, each with a holdout its read exposes after it.
+const int covered = 8;
 
 // One batch handed to the publisher, by event name.
 class _Batch {
-  _Batch(this.sender, this.names, this.units, this.current);
+  _Batch(this.sender, this.names, this.units, this.current, this.closing);
 
   final _Call sender;
   final List<String> names;
   final int units;
   // The number of units the context had when it was handed over.
   final int current;
+  // Which closing of the context it was sent in, or null.
+  final int? closing;
   bool delivered = false;
   bool out = true;
 }
@@ -40,10 +44,13 @@ class _Call {
 }
 
 class _Run implements ContextPublisher, ContextEventLogger {
-  _Run(this.seed) : random = Random(seed);
+  _Run(this.seed)
+      : random = Random(seed),
+        timers = seed.isOdd;
 
   final int seed;
   final Random random;
+  final bool timers;
   late final Context context;
   final List<_Batch> batches = [];
   final List<String> problems = [];
@@ -53,22 +60,25 @@ class _Run implements ContextPublisher, ContextEventLogger {
   // Per event, the calls it was sent for: the one that sent it, and those whose
   // publisher callback made that one.
   final Map<String, Set<_Call>> senders = {};
-  int inPublisher = 0;
+  // The call whose publisher callback is running.
+  _Call? publishing;
   // The calls not settled yet.
   int running = 0;
   final List<Future<void>> settling = [];
   int names = 0;
+  int reads = 0;
   int units = 1;
   int open = 0;
   int depth = 0;
   int closes = 0;
+  int closings = 0;
   double failure = 0;
   bool scripted = true;
   bool failed = false;
 
   @override
   Completer<void> publish(Context context, PublishEvent event) {
-    final _Call sender = Zone.current[_Call] as _Call;
+    final _Call sender = Zone.current[_Call] as _Call? ?? _Call(null);
     final _Batch batch = _Batch(
         sender,
         [
@@ -76,7 +86,8 @@ class _Run implements ContextPublisher, ContextEventLogger {
           for (final goal in event.goals) goal.name
         ],
         event.units.length,
-        units);
+        units,
+        context.isClosing() ? closings : null);
     for (final String name in batch.names) {
       if (!undelivered.containsKey(name)) {
         problems.add('$name is sent after its delivery');
@@ -98,14 +109,15 @@ class _Run implements ContextPublisher, ContextEventLogger {
     Future<void> awaited = Future<void>.value();
     if (scripted && depth < 3) {
       ++depth;
-      ++inPublisher;
+      final _Call? outer = publishing;
+      publishing = sender;
       for (int i = random.nextInt(4); i > 0; --i) {
         final Future<void>? call = operate();
         if (call != null && random.nextBool()) {
           awaited = Future.wait([awaited, call.catchError((_) {})]);
         }
       }
-      --inPublisher;
+      publishing = outer;
       --depth;
     }
     failed = failed || fails;
@@ -136,6 +148,11 @@ class _Run implements ContextPublisher, ContextEventLogger {
   void handleEvent(Context context, EventType type, dynamic data) {
     if (type == EventType.close) {
       ++closes;
+    } else if (type == EventType.exposure) {
+      final String name = (data as Exposure).name;
+      if (name.startsWith('h')) {
+        undelivered[name] = null;
+      }
     }
     if (scripted && depth < 3 && random.nextInt(6) == 0) {
       ++depth;
@@ -167,8 +184,16 @@ class _Run implements ContextPublisher, ContextEventLogger {
 
   // One operation; the future of a publish or close, or null.
   Future<void>? operate() {
-    if (context.isClosed() || context.isClosing()) {
+    // Outside any call's zone, so a publish timer started here sends for none.
+    return runZoned(_operate, zoneValues: {_Call: null});
+  }
+
+  Future<void>? _operate() {
+    if (context.isClosed()) {
       return null;
+    }
+    if (context.isClosing()) {
+      return random.nextBool() ? call(context.close, false) : null;
     }
     final int kind = random.nextInt(10);
     if (kind < 3) {
@@ -180,6 +205,8 @@ class _Run implements ContextPublisher, ContextEventLogger {
         final String name = 'e${names++}';
         undelivered[name] = units;
         context.getTreatment(name);
+      } else if (reads < covered) {
+        context.getTreatment('hx${reads++}');
       }
     } else if (kind == 6) {
       context.setUnit('late$units', 'u');
@@ -193,15 +220,21 @@ class _Run implements ContextPublisher, ContextEventLogger {
   }
 
   Future<void> call(Future<void> Function() start, final bool publishes) {
-    // With nothing running, what a publish sends is known in full.
-    final bool alone = publishes && depth == 0 && open == 0 && running == 0;
+    // With nothing running, a publish timer's flush included, what a publish
+    // sends is known in full.
+    final bool alone =
+        !timers && publishes && depth == 0 && open == 0 && running == 0;
     // A call from a callback answers only for what it sends itself.
     final bool byApp = depth == 0;
     final Map<String, int?> queued = Map.of(undelivered);
     final int from = batches.length;
+    if (!publishes && !context.isClosing()) {
+      ++closings;
+    }
+    final int closing = closings;
     ++running;
-    final bool nested = inPublisher > 0;
-    final _Call call = _Call(nested ? Zone.current[_Call] as _Call : null);
+    final bool nested = publishing != null;
+    final _Call call = _Call(publishing);
     void check(final bool succeeded) {
       --running;
       call.settled = true;
@@ -212,6 +245,13 @@ class _Run implements ContextPublisher, ContextEventLogger {
               b.sender.chain.contains(call) &&
               (b.sender == call || !b.sender.settled))) {
         problems.add('a call settled with a batch still out');
+      }
+      // Once a close has failed, another call may send before this runs.
+      if (byApp &&
+          !publishes &&
+          (batches.take(from).any((b) => b.out) ||
+              batches.skip(from).any((b) => b.out && b.closing == closing))) {
+        problems.add('a close settled with a batch still out');
       }
       if (succeeded && byApp) {
         final Iterable<String> left =
@@ -261,12 +301,25 @@ Future<List<String>> _run(final int seed) async {
   final Context context = Context.create(
       MutableClock(anchor + 10),
       ContextConfig.create()
-        ..setPublishDelay(-1)
+        ..setPublishDelay(run.timers ? 0 : -1)
         ..setUnit(unitType, uid),
       Completer()
-        ..complete(dataOf([
+        ..complete(ContextData(experiments: [
           for (int i = 0; i < experiments; ++i)
-            switchback(i + 1, 'e$i', 2, hour)
+            switchback(i + 1, 'e$i', 2, hour),
+          for (int i = 0; i < covered; ++i)
+            asUnit(switchback(100 + i, 'hx$i', 2, hour))..holdoutIds = [200 + i]
+        ], holdouts: [
+          for (int i = 0; i < covered; ++i)
+            ContextHoldout(
+                id: 200 + i,
+                name: 'hold$i',
+                unitType: unitType,
+                iteration: 1,
+                seedHi: 1,
+                seedLo: 2,
+                split: [0.0, 1.0],
+                holdoutType: 'full')
         ])),
       QueuedDataProvider(),
       run,
@@ -306,7 +359,7 @@ Future<List<String>> _run(final int seed) async {
 
 void main() {
   test('publishes keep their contract in any sequence', () async {
-    for (int seed = 0; seed < 1500; ++seed) {
+    for (int seed = 0; seed < 3000; ++seed) {
       final List<String> problems = await _run(seed)
           .timeout(const Duration(seconds: 5), onTimeout: () => ['hangs']);
       expect(problems, isEmpty, reason: 'seed $seed');

@@ -589,11 +589,12 @@ class Context {
   /// the events queued so close() can be retried.
   ///
   /// Called synchronously inside [ContextPublisher.publish], it does not wait
-  /// for the publish that called it: it completes when the batches it sends,
-  /// including resends of events put back meanwhile, have been delivered, and
-  /// fails if one of them fails. The context closes only after that publish, so success
-  /// does not mean [isClosed]. That future may be ignored without raising an
-  /// unhandled error; a caller that awaits it still sees the failure.
+  /// for the publish that called it: it sends what is queued once, completes
+  /// when that has been delivered, and fails if it fails. Another close()
+  /// called there meanwhile sends nothing and shares the result. The context
+  /// closes only after that publish, so success does not mean [isClosed]. That
+  /// future may be ignored without raising an unhandled error; a caller that
+  /// awaits it still sees the failure.
   Future<void> close() {
     if (_closed) {
       return Future.value();
@@ -621,14 +622,22 @@ class Context {
     }
 
     // Called from inside the publisher, close() does not wait for that
-    // publish, which may itself wait for close() (JS context.ts _flush). It
-    // completes when the batches this call sends, including resends of events
-    // put back meanwhile, have been delivered, and fails if one of them fails.
-    // Its future may be ignored: a failure then raises no unhandled error
+    // publish, which may itself wait for close(). It sends what is queued once,
+    // and another one shares its result (Java closeAsync, JS _finalize), unless
+    // it is called while that very batch is being sent and so cannot wait for
+    // it. Its future may be ignored: a failure then raises no unhandled error
     // (Java's CompletableFuture contract).
-    final List<Future<void>>? around = _running?.nested;
-    final Future<void>? queued = around == null ? null : _sendQueued(around);
-    queued?.then((_) {}, onError: (_) {});
+    final _Flush? caller = _running;
+    Future<void>? queued;
+    if (caller != null) {
+      final Future<void>? earlier = _nestedClose;
+      if (earlier == null) {
+        queued = _nestedClose = _sendNested(caller.nested);
+        queued.then((_) {}, onError: (_) {});
+      } else {
+        queued = caller.isWithin(earlier) ? Future.value() : earlier;
+      }
+    }
 
     if (starts) {
       final Completer<void> started = closing;
@@ -649,16 +658,22 @@ class Context {
       (queued == null ? drain() : queued.then((_) => drain())).then((_) {
         _closing = false;
         _closingFuture = null;
+        _nestedClose = null;
         _closed = true;
         started.complete();
         _logEvent(EventType.close, null);
-      }).catchError((exception) {
+      }).catchError((exception) async {
+        // As on success, no batch may still be out once close() settles.
+        while (_inFlightFlushes.isNotEmpty) {
+          await _batchesSettled();
+        }
         // A failed final publish leaves the context open with its events
         // queued, so close() can be retried. Automatic refresh stays off,
         // even when data is installed later (2.1 closed the context here),
         // until a successful explicit refresh().
         _closing = false;
         _closingFuture = null;
+        _nestedClose = null;
         _closeFailed = true;
         started.completeError(exception);
       });
@@ -666,10 +681,6 @@ class Context {
 
     return queued ?? closing.future;
   }
-
-  Future<void> _sendQueued(final List<Future<void>> around) =>
-      _sendNested(around)
-          .then((_) => _pendingCount > 0 ? _sendQueued(around) : null);
 
   // Outside the publisher, waits for every batch already sent, then sends what
   // is queued, including a failed batch's events (JS context.ts _flushPromise).
@@ -742,7 +753,8 @@ class Context {
         .then((_) {}, onError: (_) {})
         .whenComplete(() => _inFlightFlushes.remove(future));
 
-    final _Flush flush = _Flush(result, calls, _exposures, _achievements);
+    final _Flush flush =
+        _Flush(result, _running, calls, _exposures, _achievements);
     _pendingCount = 0;
     _sendNext(flush);
     return future;
@@ -2041,6 +2053,8 @@ class Context {
   bool _explicitRefresh = false;
   Completer<void>? _readyFuture;
   Completer<void>? _closingFuture;
+  // The flush of the first close() made inside the publisher while closing.
+  Future<void>? _nestedClose;
   Completer<void>? _refreshFuture;
   final Set<Future<void>> _inFlightFlushes = <Future<void>>{};
   Timer? _timeout;
@@ -2066,7 +2080,7 @@ Context createClientContext(
 // The events one flush took from the queue and has not delivered yet, in queue
 // order.
 class _Flush {
-  _Flush(this.result, this.nested, final List<Exposure> exposures,
+  _Flush(this.result, this.outer, this.nested, final List<Exposure> exposures,
       final List<GoalAchievement> achievements)
       : exposures = List.of(exposures),
         achievements = List.of(achievements) {
@@ -2075,12 +2089,18 @@ class _Flush {
   }
 
   final Completer<void> result;
+  // The flush whose publisher call started this one.
+  final _Flush? outer;
   // The flushes started inside the publisher during the same call.
   final List<Future<void>> nested;
   final List<Exposure> exposures;
   final List<GoalAchievement> achievements;
 
   int get length => exposures.length + achievements.length;
+
+  // Whether [flush] is the future of this flush or of one around it.
+  bool isWithin(final Future<void> flush) =>
+      result.future == flush || (outer?.isWithin(flush) ?? false);
 }
 
 // The contexts [Context.create] made, as opposed to an app's own class that

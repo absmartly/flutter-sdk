@@ -204,54 +204,116 @@ void main() {
     expect(context.getPendingCount(), 1);
   });
 
-  for (final fails in [false, true]) {
+  test('a nested close sends once; its closing sends what was put back',
+      () async {
+    final publisher = await start(() {}, held: 4);
+    var settled = false;
+    Object? error;
+    publisher.onPublish = (call) {
+      if (call == 1) {
+        // Fails before the close, which leaves it to the closing it started.
+        context.track('x', null);
+        context.publish().catchError((_) {});
+        context.track('second', null);
+        context.close();
+      }
+      return call == 1
+          ? Future<void>.value()
+          : call == 2
+              ? Future<void>.error(Exception('x failed'))
+              : null;
+    };
+    final publishing = context.publish().then((_) {}, onError: (Object e) {
+      error = e;
+    }).whenComplete(() => settled = true);
+    await pumpEventQueue();
+    expect(settled, isFalse);
+    publisher.deliveries[2].complete();
+    await publishing.timeout(const Duration(seconds: 2));
+    await pumpEventQueue();
+    expect('$error', 'Exception: x failed');
+    expect(publisher.sent, [
+      ['first'],
+      ['x'],
+      ['second'],
+      ['x'],
+    ]);
+    expect(context.isClosing(), isTrue);
+    publisher.deliveries[3].complete();
+    await pumpEventQueue();
+    expect(context.isClosed(), isTrue);
+    expect(context.getPendingCount(), 0);
+  });
+
+  for (final outer in ['publish', 'close']) {
     test(
-        'an app-side publish waits for a later batch of a nested close '
-        '(${fails ? 'failing' : 'delivered'})', () async {
-      final publisher = await start(() {}, held: 4);
-      final unhandled = <Object>[];
-      Object? error;
-      var settled = false;
+        'a publisher that closes and throws is not called without end ($outer)',
+        () async {
+      final publisher = await start(() {});
       publisher.onPublish = (call) {
-        if (call == 1) {
-          // Fails before the close, which sends it again after its own batch.
-          context.track('x', null);
-          context.publish().catchError((_) {});
-          context.track('second', null);
-          context.close();
+        if (call > 20) {
+          return null;
         }
-        return call == 1
-            ? Future<void>.value()
-            : call == 2
-                ? Future<void>.error(Exception('x failed'))
-                : null;
+        context.close();
+        throw Exception('offline');
       };
-      await runZonedGuarded(() async {
-        final publishing = context.publish().then((_) {}, onError: (Object e) {
-          error = e;
-        }).whenComplete(() => settled = true);
-        await Future<void>.delayed(Duration.zero);
-        publisher.deliveries[2].complete();
-        await Future<void>.delayed(const Duration(milliseconds: 5));
-        expect(publisher.sent, [
-          ['first'],
-          ['x'],
-          ['second'],
-          ['x'],
-        ]);
-        expect(settled, isFalse);
-        fails
-            ? publisher.deliveries[3].completeError(Exception('x again'))
-            : publisher.deliveries[3].complete();
-        await publishing;
-      }, (e, _) => unhandled.add(e));
-      expect('$error', 'Exception: x failed');
-      expect(unhandled, isEmpty);
+      await expectLater(
+          outer == 'publish' ? context.publish() : context.close(),
+          throwsException);
       await pumpEventQueue();
-      expect(context.isClosed(), !fails);
-      expect(context.getPendingCount(), fails ? 1 : 0);
+      expect(publisher.sent.length, outer == 'publish' ? 2 : 1);
+      expect(context.isClosing(), isFalse);
+      expect(context.isClosed(), isFalse);
+      expect(context.getPendingCount(), 1);
     });
   }
+
+  test('a failing close that an app joined waits for every batch still out',
+      () async {
+    final publisher = await start(() {
+      context.track('n', null);
+      context.publish().catchError((_) {});
+      context.track('second', null);
+      context.close();
+    }, held: 3);
+    context.publish().catchError((_) {});
+    var settled = false;
+    Object? error;
+    final closing = context.close().then((_) {}, onError: (Object e) {
+      error = e;
+    }).whenComplete(() => settled = true);
+    publisher.deliveries[2].completeError(Exception('second failed'));
+    await pumpEventQueue();
+    expect(settled, isFalse);
+    publisher.deliveries[0].complete();
+    await pumpEventQueue();
+    expect(settled, isFalse);
+    publisher.deliveries[1].complete();
+    await closing.timeout(const Duration(seconds: 2));
+    expect('$error', 'Exception: second failed');
+    expect(context.isClosing(), isFalse);
+    expect(context.getPendingCount(), 1);
+  });
+
+  test('a nested close made while the first one is sending does not deadlock',
+      () async {
+    final publisher = ControlledPublisher();
+    publisher.onPublish = (call) {
+      if (call == 1) {
+        context.track('second', null);
+      }
+      return call <= 2 ? context.close() : null;
+    };
+    context = await _create(publisher);
+    context.track('first', null);
+    await context.publish().timeout(const Duration(seconds: 2));
+    await pumpEventQueue();
+    expect(context.isClosed(), isTrue);
+    expect(publisher.sent, [
+      ['first'],
+      ['second'],
+    ]);
+  });
 
   test('an app-side publish succeeds when its nested batches are delivered',
       () async {
@@ -410,21 +472,18 @@ void main() {
   }
 
   test(
-      'a close called inside the publisher fails, without an unhandled error, '
-      'when its resend of an earlier nested batch fails', () async {
+      'a close called inside the publisher does not fail for an earlier nested '
+      'batch, whose resend is left to the closing', () async {
     final unhandled = <Object>[];
-    Object? callerError;
+    var succeeded = false;
     final publisher = ControlledPublisher(failAfterHeld: true);
     publisher.onPublish = (call) {
       if (call == 1) {
-        // The nested publish of 'x' fails before the close is called, so the
-        // close resends 'x' after its own batch is delivered.
+        // The nested publish of 'x' fails before the close is called.
         context.track('x', null);
         context.publish().catchError((_) {});
         context.track('second', null);
-        context.close().catchError((Object error) {
-          callerError = error;
-        });
+        context.close().then((_) => succeeded = true);
       }
       return call == 1 || call == 3 ? Future<void>.value() : null;
     };
@@ -436,13 +495,16 @@ void main() {
     await Future<void>.delayed(const Duration(milliseconds: 20));
 
     expect(unhandled, isEmpty);
-    expect(callerError, isA<Exception>());
-    expect(publisher.sent.take(4), [
+    expect(succeeded, isTrue);
+    expect(publisher.sent, [
       ['first'],
       ['x'],
       ['second'],
       ['x'],
     ]);
+    expect(context.isClosed(), isFalse);
+    expect(context.isClosing(), isFalse);
+    expect(context.getPendingCount(), 1);
   });
 
   test(
@@ -520,20 +582,21 @@ void main() {
     ]);
   });
 
-  test('an ignored close that joins another leaves no unhandled error',
+  test('a nested close that joins another sends nothing and shares its result',
       () async {
     final unhandled = <Object>[];
+    final errors = <String>[];
     final publisher = ControlledPublisher();
     publisher.onPublish = (call) {
       if (call == 1) {
         context.track('second', null);
-        // The first one's batch fails at once, so the second one sends it.
         context.close();
         context.close();
+        context.close().catchError((Object e) => errors.add('$e'));
       } else if (call == 2) {
         throw Exception('thrown');
       }
-      return call == 3 ? Future<void>.error(Exception('failed')) : null;
+      return null;
     };
     context = await _create(publisher);
     context.track('first', null);
@@ -543,8 +606,8 @@ void main() {
     expect(publisher.sent, [
       ['first'],
       ['second'],
-      ['second'],
     ]);
+    expect(errors, ['Exception: thrown']);
     expect(unhandled, isEmpty);
     expect(context.isClosed(), isFalse);
     expect(context.getPendingCount(), 1);

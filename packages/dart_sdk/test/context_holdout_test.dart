@@ -2305,14 +2305,17 @@ void main() {
       expect(context.getVariableValue('k', 'default'), 'treatment');
       await closing!.timeout(const Duration(seconds: 2));
 
+      // The close sent once, before the read queued its holdout; the context
+      // sends that before it closes.
+      expect(context.getPendingCount(), 1);
+      expect(context.isClosing(), isTrue);
+      held.deliveries[0].complete();
+      await Future<void>.delayed(Duration.zero);
       expect(held.events.map((event) => event.exposures), [
         [exposure(1, 'exp_winner', normalVariant)],
         [holdoutExposure(11, 'holdout_b', 1)],
       ]);
       expect(context.getPendingCount(), 0);
-      expect(context.isClosing(), isTrue);
-      held.deliveries[0].complete();
-      await Future<void>.delayed(Duration.zero);
       expect(context.isClosed(), isTrue);
     });
 
