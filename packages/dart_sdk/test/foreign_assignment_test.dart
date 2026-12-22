@@ -114,11 +114,15 @@ void main() {
     final context = await h.create(dataOf([sb(2, hour)]));
     context.setOverride('exp_sb', 1);
     expect(context.getTreatment('exp_sb'), 1);
-    expect(context.assignmentCache_, hasLength(1));
-    expect(context.assignmentCache_.containsKey('exp_sb'), isFalse);
+    expect(await h.publishExposures(context), hasLength(1));
+    expect(context.getTreatment('exp_sb'), 1);
+    expect(await h.publishExposures(context), isEmpty);
 
     await h.refreshTo(context, []);
+    await h.refreshTo(context, [sb(2, hour)]);
 
+    expect(context.getTreatment('exp_sb'), 1);
+    expect(await h.publishExposures(context), hasLength(1));
     expect(context.assignmentCache_, isEmpty);
   });
 
@@ -184,6 +188,25 @@ void main() {
       expect(context.getTreatment('exp_sb'), 7);
       expect(context.getVariableValue('sb.arm', -1), 7);
       expect(context.getPendingCount(), 0);
+    });
+  }
+
+  for (final change in ['removed', 'replaced']) {
+    test(
+        'a $change pre-anchor switchback leaves a caller entry whose name matches its slot',
+        () async {
+      final h = Harness(now: anchor - 1);
+      final context = await h.create(dataOf([sb(2, hour)]));
+      context.getTreatment('exp_sb');
+      const name = 'exp_sb\u001funscheduled';
+      final own = Assignment()
+        ..name = name
+        ..overridden = true
+        ..variant = 1;
+      context.assignmentCache_[name] = own;
+      await h.refreshTo(context, change == 'removed' ? [] : [sb(2, day)]);
+      context.getTreatment('exp_sb');
+      expect(context.assignmentCache_[name], same(own));
     });
   }
 }

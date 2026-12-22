@@ -1312,8 +1312,8 @@ void main() {
         context.setData(dataOf([replacement(9), named('exp_other')]));
         return context.index_['exp_other'];
       };
-      expect(
-          await read(context) + await read(context) + await read(context), 1);
+      expect([await read(context), await read(context), await read(context)],
+          [1, 0, 0]);
     });
 
     test('a slot first exposed after a replacement is not repeated', () async {

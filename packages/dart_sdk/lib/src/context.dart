@@ -298,9 +298,13 @@ class Context {
   // that one may be. A non-overridden one never published anything, so it is
   // dropped even if exposed (java-sdk Context.setUnit).
   void _invalidateAssignmentsPinnedWithMissingUnit(final String unitType) {
+    bool resolvedWithoutUnit(final Assignment assignment) =>
+        assignment._switchbackServing?.status == SwitchbackStatus.absent &&
+        (!assignment.overridden || !assignment.exposed);
+    _unscheduledSlots.removeWhere((_, slot) => resolvedWithoutUnit(slot));
     assignmentCache_.removeWhere((_, assignment) {
-      if (assignment._switchbackServing?.status == SwitchbackStatus.absent) {
-        return !assignment.overridden || !assignment.exposed;
+      if (assignment._switchback) {
+        return resolvedWithoutUnit(assignment);
       }
       return assignment.unitType == unitType &&
           !assignment.exposed &&
@@ -1349,7 +1353,7 @@ class Context {
       for (final int period in epoch.periods) {
         assignmentCache_.remove(_switchbackCacheKey(experimentName, period));
       }
-      assignmentCache_.remove(_unscheduledCacheKey(experimentName));
+      _unscheduledSlots.remove(experimentName);
     }
   }
 
@@ -1362,9 +1366,9 @@ class Context {
     epoch.replaced = true;
     epoch.exposedBefore.clear();
     for (final int? period in [null, ...epoch.periods]) {
-      final Assignment? slot = assignmentCache_[period == null
-          ? _unscheduledCacheKey(experimentName)
-          : _switchbackCacheKey(experimentName, period)];
+      final Assignment? slot = period == null
+          ? _unscheduledSlots[experimentName]
+          : assignmentCache_[_switchbackCacheKey(experimentName, period)];
       if (slot != null && slot.exposed) {
         epoch.exposedBefore.add(slot);
       }
@@ -1375,11 +1379,10 @@ class Context {
   @pragma('vm:never-inline')
   void _dropReplacedSlots(final String experimentName) {
     final _SwitchbackEpoch epoch = _switchbackEpochs[experimentName]!;
-    final String unscheduled = _unscheduledCacheKey(experimentName);
     bool keeps(final Assignment? slot) =>
         slot != null && slot.exposed && !epoch.exposedBefore.contains(slot);
-    if (!keeps(assignmentCache_[unscheduled])) {
-      assignmentCache_.remove(unscheduled);
+    if (!keeps(_unscheduledSlots[experimentName])) {
+      _unscheduledSlots.remove(experimentName);
     }
     epoch.periods.removeWhere((period) {
       final String key = _switchbackCacheKey(experimentName, period);
@@ -1396,12 +1399,6 @@ class Context {
   static String _switchbackCacheKey(
           final String experimentName, final int periodIndex) =>
       '$experimentName$_switchbackKeySeparator$periodIndex';
-
-  // The slot of a switchback before its anchor or with an unservable
-  // schedule. The bare name is never a switchback's: it holds a unit decision
-  // or a caller-owned assignment.
-  static String _unscheduledCacheKey(final String experimentName) =>
-      '$experimentName${_switchbackKeySeparator}unscheduled';
 
   // Records a switchback resolution under the current epoch. At most
   // _switchbackRetainedPeriods period indices are kept; the lowest index other
@@ -2169,12 +2166,15 @@ class Context {
     // period has its own slot, keyed by name + U+001F + period index.
     int? periodIndex;
     String cacheKey = experimentName;
+    Map<String, Assignment> slots = assignmentCache_;
     if (experiment != null && experiment._switchback) {
       now ??= clock_.millis();
       periodIndex = _currentSwitchbackPeriod(experiment, now);
-      cacheKey = periodIndex != null
-          ? _switchbackCacheKey(experimentName, periodIndex)
-          : _unscheduledCacheKey(experimentName);
+      if (periodIndex != null) {
+        cacheKey = _switchbackCacheKey(experimentName, periodIndex);
+      } else {
+        slots = _unscheduledSlots;
+      }
     }
     bool isInstalledEpoch() {
       final ExperimentVariables? current = _sdkIndex[experimentName];
@@ -2198,10 +2198,10 @@ class Context {
           (installed != null &&
               _switchbackEpochs[experimentName]?.generation ==
                   installed._switchbackGeneration)) {
-        cached = assignmentCache_[cacheKey];
+        cached = slots[cacheKey];
       }
     } else if (canUseCache) {
-      cached = assignmentCache_[cacheKey];
+      cached = slots[cacheKey];
     }
     if (cached != null && !identical(cached, rejected)) {
       if (_isAssignmentCurrent(cached, custom, override, experiment)) {
@@ -2373,26 +2373,26 @@ class Context {
             cached is _SdkAssignment &&
             resolutionsBefore != null &&
             cached.resolution > resolutionsBefore &&
-            identical(assignmentCache_[cacheKey], cached);
+            identical(slots[cacheKey], cached);
     if (canUseCache && isInstalledEpoch() && !replacedBeforeWrite) {
-      final Assignment? newer = assignmentCache_[cacheKey];
+      final Assignment? newer = slots[cacheKey];
       if (experiment != null &&
           experiment._switchback &&
           newer != null &&
           !identical(newer, cached)) {
         if (_isAssignmentCurrent(newer, custom, override, experiment) &&
             isInstalledEpoch() &&
-            identical(assignmentCache_[cacheKey], newer)) {
+            identical(slots[cacheKey], newer)) {
           newer._resolvedAt = now!;
           return _servedBy(newer, experiment);
         }
         if (newer.exposed ||
             !isInstalledEpoch() ||
-            !identical(assignmentCache_[cacheKey], newer)) {
+            !identical(slots[cacheKey], newer)) {
           return assignment;
         }
       }
-      assignmentCache_[cacheKey] = assignment;
+      slots[cacheKey] = assignment;
       if (experiment != null && experiment._switchback) {
         _retainSwitchbackPeriod(experimentName, experiment, periodIndex);
       }
@@ -2404,7 +2404,7 @@ class Context {
       }
     } else if (!canUseCache && experiment != null) {
       _cacheReplacedSwitchback(
-          experimentName, experiment, cacheKey, assignment);
+          experimentName, experiment, slots, cacheKey, assignment);
     }
 
     return assignment;
@@ -2417,6 +2417,7 @@ class Context {
   void _cacheReplacedSwitchback(
       final String experimentName,
       final ExperimentVariables experiment,
+      final Map<String, Assignment> slots,
       final String cacheKey,
       final Assignment assignment) {
     final _SwitchbackEpoch? epoch = _switchbackEpochs[experimentName];
@@ -2426,7 +2427,7 @@ class Context {
       }
       _dropSwitchbackEpoch(experimentName);
     }
-    assignmentCache_[cacheKey] = assignment;
+    slots[cacheKey] = assignment;
     _retainSwitchbackPeriod(experimentName, experiment,
         _currentSwitchbackPeriod(experiment, assignment._resolvedAt));
   }
@@ -3006,6 +3007,10 @@ class Context {
   final Map<String, Uint8List> hashedUnits_ = {};
   final Map<String, VariantAssigner> assigners_ = {};
   final Map<String, Assignment> assignmentCache_ = {};
+  // Per name, the slot of a switchback before its anchor or with an unservable
+  // schedule. Kept apart from [assignmentCache_], whose bare names hold unit
+  // decisions and caller-owned assignments.
+  final Map<String, Assignment> _unscheduledSlots = {};
   final Map<int, Map<String, _HoldoutAssignment>> _holdoutAssignmentCache = {};
   final Map<String, _SwitchbackEpoch> _switchbackEpochs = {};
   int _switchbackGenerationCounter = 0;
@@ -3538,10 +3543,10 @@ SwitchbackResolution? switchbackResolutionForTest(
       ? Context._currentSwitchbackPeriod(experiment, context.clock_.millis())
       : null;
   final Assignment? assignment =
-      context.assignmentCache_[experiment == null || !experiment._switchback
-          ? experimentName
-          : period == null
-              ? Context._unscheduledCacheKey(experimentName)
+      experiment != null && experiment._switchback && period == null
+          ? context._unscheduledSlots[experimentName]
+          : context.assignmentCache_[period == null
+              ? experimentName
               : Context._switchbackCacheKey(experimentName, period)];
   if (assignment == null) {
     return null;
