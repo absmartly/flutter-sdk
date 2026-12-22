@@ -11,7 +11,9 @@ import 'switchback_test_support.dart';
 // The slot a switchback read uses: -1 before the anchor, else the period.
 const List<int> slots = [-1, 0, 1];
 
-enum Install { none, equivalent, replace, flip, remove }
+// [Install.restore] installs again the definition the last change replaced, so
+// runs of it alternate two definitions.
+enum Install { none, equivalent, replace, flip, remove, restore }
 
 enum Kind { switchback, unit, absent }
 
@@ -25,12 +27,17 @@ class Step {
   String toString() => '$slot${install == Install.none ? '' : install.name}';
 }
 
-// The installed definition: its kind, and an id unique to each replacement.
+// The installed definition: its kind and id, how many changes came before it,
+// and the definition the last one replaced.
 class Installed {
-  const Installed(this.kind, this.id);
+  const Installed(this.kind, this.id, [this.changes = 0, this.replaced]);
 
   final Kind kind;
   final int id;
+  final int changes;
+  final Installed? replaced;
+
+  Installed _to(Kind kind, int id) => Installed(kind, id, changes + 1, this);
 
   Installed after(Install install) {
     switch (install) {
@@ -38,12 +45,15 @@ class Installed {
       case Install.equivalent:
         return this;
       case Install.replace:
-        return kind == Kind.absent ? this : Installed(kind, id + 1);
+        return kind == Kind.absent ? this : _to(kind, 101 + changes);
       case Install.flip:
-        return Installed(
-            kind == Kind.switchback ? Kind.unit : Kind.switchback, id + 1);
+        return _to(kind == Kind.switchback ? Kind.unit : Kind.switchback,
+            101 + changes);
       case Install.remove:
-        return kind == Kind.absent ? this : Installed(Kind.absent, id + 1);
+        return kind == Kind.absent ? this : _to(Kind.absent, 0);
+      case Install.restore:
+        final Installed? before = replaced;
+        return before == null ? this : _to(before.kind, before.id);
     }
   }
 
@@ -74,7 +84,7 @@ class Model {
 
   int? read(Step step) {
     final Installed next = installed.after(step.install);
-    if (next.id != installed.id) {
+    if (next.changes != installed.changes) {
       exposed.clear();
       if (overridden
           ? unit == 0 && next.kind == Kind.switchback

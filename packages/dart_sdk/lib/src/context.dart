@@ -1654,13 +1654,8 @@ class Context {
 
     if ((experiment != null) &&
         assignment.variant >= 0 &&
-        (assignment.variant < experiment.data.variants.length)) {
-      // A switchback's wrapper may omit an arm's variables: it serves none,
-      // as on a warm slot. A unit experiment indexes its list as in 2.x.
-      final List<Map<String, dynamic>?> variables = experiment.variables;
-      assignment.variables = !sb || assignment.variant < variables.length
-          ? variables[assignment.variant] ?? {}
-          : {};
+        (assignment.variant < experiment.variables.length)) {
+      assignment.variables = experiment.variables[assignment.variant] ?? {};
       assignment._hasVariables = true;
     }
 
