@@ -3299,8 +3299,9 @@ class _HiddenFallback {
 
 // Lifecycle of one switchback experiment's cache slots: the unscheduled slot
 // (pre-anchor or an unservable grid) and its period slots, all created under
-// one switchback generation. Indices from different generations are never
-// compared: a changed start or period length re-maps them.
+// equal definitions. Indices of different definitions are never compared: a
+// changed start or period length re-maps them. [generation] is that of the
+// definition read last.
 class _SwitchbackEpoch {
   _SwitchbackEpoch(this.definition)
       : generation = definition._switchbackGeneration;

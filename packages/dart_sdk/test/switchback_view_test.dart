@@ -1278,4 +1278,102 @@ void main() {
       []
     ]);
   });
+
+  group('two names with equal installed switchbacks', () {
+    Experiment named(String name) =>
+        switchback(1, name, 2, hour)..fullOnVariant = 1;
+    Experiment replacement(int id) =>
+        asUnit(switchback(id, 'exp_sb', 2, hour))..fullOnVariant = 1;
+    Future<int> read(Context context) async {
+      context.getTreatment('exp_sb');
+      return (await h.publishExposures(context)).length;
+    }
+
+    test('the one read last keeps the slots when the other is replaced',
+        () async {
+      final context = await create([named('exp_sb'), named('exp_other')]);
+      h.clock.now = anchor + 10;
+      expect(await read(context), 1);
+      context.lookup = (_, __) => context.index_['exp_other'];
+      expect(await read(context), 0);
+      context.setData(dataOf([replacement(9), named('exp_other')]));
+      expect(await read(context), 0);
+    });
+
+    test('one a lookup returns after replacing the other is exposed once',
+        () async {
+      final context = await create([named('exp_sb'), named('exp_other')]);
+      h.clock.now = anchor + 10;
+      expect(await read(context), 1);
+      context.lookup = (_, __) => context.index_['exp_other'];
+      expect(await read(context), 0);
+      context.lookup = (_, __) {
+        context.lookup = (_, __) => context.index_['exp_other'];
+        context.setData(dataOf([replacement(9), named('exp_other')]));
+        return context.index_['exp_other'];
+      };
+      expect(
+          await read(context) + await read(context) + await read(context), 1);
+    });
+
+    test('a slot first exposed after a replacement is not repeated', () async {
+      final context = await create([named('exp_sb'), named('exp_other')]);
+      h.clock.now = anchor + 10;
+      final ExperimentVariables? kept = context.index_['exp_sb'];
+      expect(await read(context), 1);
+      context.setData(dataOf([replacement(9), named('exp_other')]));
+      h.clock.now = anchor + hour + 10;
+      context.lookup = (_, __) => kept;
+      expect(await read(context), 1);
+      context.lookup = (_, __) => context.index_['exp_other'];
+      expect(await read(context), 0);
+    });
+
+    test('a copy of the other is that one', () async {
+      final context = await create([replacement(9), named('exp_other')]);
+      h.clock.now = anchor + 10;
+      final Experiment copy = named('exp_other');
+      context.lookup = (_, __) => ExperimentVariables()
+        ..data = copy
+        ..variables = ownVariables;
+      expect(await read(context), 1);
+      context.setData(dataOf([replacement(8), named('exp_other')]));
+      expect(await read(context), 0);
+    });
+  });
+
+  test('names served definitions of one name each keep theirs warm', () async {
+    final context = await create([]);
+    h.clock.now = anchor + 10;
+    final definitions = {
+      'exp_sb': switchback(1, 'exp_shared', 2, hour),
+      'exp_other': switchback(2, 'exp_shared', 2, hour)
+    };
+    context.lookup = (name, _) => ExperimentVariables()
+      ..data = definitions[name]!
+      ..variables = ownVariables;
+    definitions.keys.forEach(context.getTreatment);
+    ContextCounters.reset();
+    for (int i = 0; i < 3; ++i) {
+      definitions.keys.forEach(context.getTreatment);
+    }
+    expect(ContextCounters.servedGridBuilds, 0);
+  });
+
+  test('warm unit reads of a former switchback\'s name stay on the fast paths',
+      () async {
+    h.clock.now = anchor + 10;
+    final Context subclass = await create([sb(2, hour)]);
+    final Context plain = await h.create(dataOf([sb(2, hour)]));
+    for (final Context context in [subclass, plain]) {
+      context.getTreatment('exp_sb');
+      context.setData(dataOf([asUnit(sb(2, hour))..fullOnVariant = 1]));
+      context.getTreatment('exp_sb');
+      ContextCounters.reset();
+      context.getTreatment('exp_sb');
+      final bool isPlain = identical(context, plain);
+      expect(ContextCounters.unitLookupChecks, isPlain ? 0 : 1);
+      expect(ContextCounters.plainUnitHits, isPlain ? 1 : 0);
+    }
+  });
 }
