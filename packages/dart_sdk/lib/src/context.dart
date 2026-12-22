@@ -281,17 +281,28 @@ class Context {
     }
   }
 
-  int getTreatment(final String experimentName) =>
-      _exposedAssignment(experimentName).variant;
-
-  _Assignment _exposedAssignment(final String experimentName) {
+  int getTreatment(final String experimentName) {
     _checkReady(true);
 
     final _Assignment assignment = _getAssignment(experimentName, null);
     if (!assignment.exposed) {
       _triggerExposures(assignment);
     }
-    return assignment;
+    return assignment.variant;
+  }
+
+  // The variables are taken before the exposure logger runs: it may refresh and
+  // read the same slot, which then carries the new ones.
+  MapEntry<int, Map<String, dynamic>> _exposedTreatment(
+      final String experimentName) {
+    _checkReady(true);
+
+    final _Assignment assignment = _getAssignment(experimentName, null);
+    final Map<String, dynamic> variables = assignment.variables;
+    if (!assignment.exposed) {
+      _triggerExposures(assignment);
+    }
+    return MapEntry(assignment.variant, variables);
   }
 
   void _triggerExposures(final _Assignment assignment) {
@@ -438,14 +449,15 @@ class Context {
     }
     final _Assignment? assignment = _getVariableAssignment(key);
     if (assignment != null) {
+      final Map<String, dynamic> variables = assignment.variables;
       // Queue exposure when assignment exists, regardless of whether key is in variables
       // This matches JavaScript SDK behavior - exposure is logged even when user
       // is not in traffic (eligible=false) to record that the variable was accessed
       if (!assignment.exposed) {
         _queueExposure(assignment);
       }
-      if (assignment.variables.containsKey(key)) {
-        return assignment.variables[key];
+      if (variables.containsKey(key)) {
+        return variables[key];
       }
     }
     return defaultValue;
@@ -486,11 +498,11 @@ class Context {
   Future<void> publish() {
     _checkNotClosed();
 
-    return _flush(true);
+    return _flush();
   }
 
   int getPendingCount() {
-    return _pendingCount;
+    return _pendingCount + _heldCount;
   }
 
   Future<void> refresh() async {
@@ -579,8 +591,7 @@ class Context {
   /// Called synchronously inside [ContextPublisher.publish], it does not wait
   /// for the publish that called it: it completes when the batches it sends,
   /// including resends of events put back meanwhile, have been delivered, and
-  /// fails if one of them fails (the publish that called it may still resend
-  /// their events). The context closes only after that publish, so success
+  /// fails if one of them fails. The context closes only after that publish, so success
   /// does not mean [isClosed]. That future may be ignored without raising an
   /// unhandled error; a caller that awaits it still sees the failure.
   Future<void> close() {
@@ -588,44 +599,53 @@ class Context {
       return Future.value();
     }
 
-    final Set<Future<void>> alreadySent =
-        _publisherRunning ? Set.of(_inFlightFlushes) : const {};
-
     Completer<void>? closing = _closingFuture;
     if (closing == null) {
       _clearRefreshTimer();
 
-      if (_pendingCount == 0 &&
-          _inFlightFlushes.isEmpty &&
-          !_publisherRunning) {
+      if (_pendingCount == 0 && _inFlightFlushes.isEmpty && _running == null) {
         _closed = true;
         _logEvent(EventType.close, null);
         return Future.value();
       }
+    }
 
-      final Completer<void> started = Completer<void>();
-      closing = started;
-      _closingFuture = started;
+    final bool starts = closing == null;
+    if (closing == null) {
+      closing = Completer<void>();
+      _closingFuture = closing;
       _closing = true;
       // A close started inside the publisher returns another future, so its
       // failure must not surface as unhandled when no caller awaits this one.
-      started.future.then((_) {}, onError: (_) {});
+      closing.future.then((_) {}, onError: (_) {});
+    }
 
+    // Called from inside the publisher, close() does not wait for that
+    // publish, which may itself wait for close() (JS context.ts _flush). It
+    // completes when the batches this call sends, including resends of events
+    // put back meanwhile, have been delivered, and fails if one of them fails.
+    // Its future may be ignored: a failure then raises no unhandled error
+    // (Java's CompletableFuture contract).
+    final Future<void>? queued = _running == null ? null : _sendQueued();
+    queued?.then((_) {}, onError: (_) {});
+
+    if (starts) {
+      final Completer<void> started = closing;
       // The context closes only once nothing is queued and no batch already
       // sent can still fail and put its events back, so a failed delivery is
       // retried rather than stranded. Events queued meanwhile (by an exposure
-      // logger, or a read still in progress) are sent too.
+      // logger, or a read still in progress) are sent too. A batch this close
+      // sent is not sent again by it: if it fails, the close fails.
       // A batch still out (the publish that called a nested close among
       // them) is awaited directly, never polled through completed futures.
-      Future<void> drain() =>
-          (_publisherRunning ? _flushBatch() : _flush(true)).then((_) {
+      Future<void> drain() => _flush().then((_) {
             if (_pendingCount == 0 && _inFlightFlushes.isEmpty) {
               return null;
             }
             return _batchesSettled().then((_) => drain());
           });
 
-      drain().then((_) {
+      (queued == null ? drain() : queued.then((_) => drain())).then((_) {
         _closing = false;
         _closingFuture = null;
         _closed = true;
@@ -643,65 +663,45 @@ class Context {
       });
     }
 
-    if (!_publisherRunning) {
-      return closing.future;
-    }
-    // Called from inside the publisher, close() does not wait for that
-    // publish, which may itself wait for close() (JS context.ts _flush). It
-    // completes when the batches this call sends, including resends of events
-    // put back meanwhile, have been delivered, and fails if one of them fails.
-    // Its future may be ignored: a failure then raises no unhandled error
-    // (Java's CompletableFuture contract), and the publish that called it may
-    // still resend the events.
-    final Future<void> queued = _sendQueued();
-    final Future<void> sent = Future.wait([
-      for (final Future<void> batch in _inFlightFlushes)
-        if (!alreadySent.contains(batch)) batch,
-      queued,
-    ]).then((_) {});
-    sent.then((_) {}, onError: (_) {});
-    return sent;
+    return queued ?? closing.future;
   }
 
   Future<void> _sendQueued() =>
       _flushBatch().then((_) => _pendingCount > 0 ? _sendQueued() : null);
 
-  // Outside the publisher, waits for every batch already sent, nested ones
-  // included, then sends what is queued, including a failed batch's events
-  // (JS context.ts _flushPromise). If the publisher sent a batch from its
-  // callback meanwhile, that batch is waited for and, if it failed, resent
-  // once. A batch the publisher sends during that resend is waited for but
-  // not resent: if it fails, the call fails with its error and its events
-  // stay queued, so a publisher that nests and fails on every call cannot
-  // keep the call running. Inside the publisher, sends at once, since the
-  // pending publish may itself wait for this one.
-  Future<void> _flush(final bool followNested) {
+  // Outside the publisher, waits for every batch already sent, then sends what
+  // is queued, including a failed batch's events (JS context.ts _flushPromise).
+  // It also waits for the batches the publisher sent from its callback
+  // meanwhile, and fails if one of them failed; their events stay queued for the
+  // next call. Inside the publisher, sends at once, since the pending publish
+  // may itself wait for this one.
+  Future<void> _flush() {
     _clearTimeout();
-    if (_publisherRunning) {
+    if (_running != null) {
       return _flushBatch();
     }
     if (_inFlightFlushes.isNotEmpty) {
-      return _batchesSettled().then((_) => _flush(followNested));
+      return _batchesSettled().then((_) => _flush());
     }
-    final int nestedSends = _nestedSends;
-    final int nestedFailures = _nestedFailures;
-    return _flushBatch().then((_) {
-      if (_nestedSends == nestedSends) {
-        return null;
-      }
-      if (followNested) {
-        return _flush(false);
-      }
-      return _batchesSettled().then((_) => _nestedFailures != nestedFailures
-          ? Future<void>.error(_nestedError!)
-          : null);
-    });
+    final List<Future<void>> nested = [];
+    return _flushBatch(nested).then((_) => _delivered(nested, 0));
   }
+
+  // Completes once the flushes in [nested] from index [from] on, and those they
+  // add, are delivered; fails with the error of one that failed.
+  static Future<void>? _delivered(
+          final List<Future<void>> nested, final int from) =>
+      nested.length == from
+          ? null
+          : Future.wait(nested.sublist(from))
+              .then((sent) => _delivered(nested, from + sent.length));
 
   Future<void> _batchesSettled() => Future.wait(List.of(_inFlightFlushes)
       .map((batch) => batch.then((_) {}, onError: (_) {})));
 
-  Future<void> _flushBatch() {
+  // [nested] collects the flushes started inside the publisher while this one
+  // runs; one started there itself adds to the list of the flush around it.
+  Future<void> _flushBatch([List<Future<void>>? nested]) {
     if (_pendingCount == 0) {
       return Future.value();
     }
@@ -719,87 +719,64 @@ class Context {
     // Recorded before the publisher runs: an error logger that retries from
     // a failure then waits for this flush, and close() waits for the retry.
     final Future<void> future = result.future;
-    final bool nested = _publisherRunning;
-    if (nested) {
-      _nestedSends++;
+    final List<Future<void>> calls = nested ?? _running?.nested ?? [];
+    if (_running != null) {
+      calls.add(future);
     }
     _inFlightFlushes.add(future);
     future
         .then((_) {}, onError: (_) {})
         .whenComplete(() => _inFlightFlushes.remove(future));
 
-    _sendNext(result, nested, null, 0);
+    final _Flush flush = _Flush(result, calls, _exposures, _achievements);
+    _pendingCount = 0;
+    _sendNext(flush);
     return future;
   }
 
-  // Sends one batch of a flush, then the next once it is delivered. A
+  // Sends one batch of [flush], then the next once it is delivered. A
   // switchback exposure whose serving was read before a unit was added goes
   // first, with the units of that read, one batch per set of units in queue
   // order; everything else follows with the current units. The Collector
   // resolves the serving unit again from a publish's units, so a unit added
   // since could make it drop the exposure or record it under another unit
-  // (php-sdk Context::publishEarlierSwitchbackUnits). A batch that fails is
-  // put back and holds back the rest.
+  // (php-sdk Context::publishEarlierSwitchbackUnits).
   //
-  // [planned] holds the exposures queued when the current pass started. Those
-  // a callback queues that need a batch of their own get one more pass; after
-  // that the queue waits for the next flush, so a callback that queues one on
-  // every send cannot keep a flush running.
-  void _sendNext(final Completer<void> result, final bool nested,
-      Set<Exposure>? planned, int pass) {
-    List<SwitchbackUnit>? served;
-    if (_servedUnitsDiffer(null) != null) {
-      planned ??= Set.identity()..addAll(_exposures);
-      served = _servedUnitsDiffer(planned);
-      if (served == null) {
-        if (++pass == _switchbackPublishPasses) {
-          result.complete();
-          return;
-        }
-        planned = Set.identity()..addAll(_exposures);
-        served = _servedUnitsDiffer(planned);
-      }
-    } else if (_pendingCount == 0) {
-      result.complete();
-      return;
+  // A flush owns the events that were queued when it started, and sends no
+  // others: what callbacks queue meanwhile waits for their own publish or the
+  // next one. A batch that fails is put back with all those after it.
+  void _sendNext(final _Flush flush) {
+    final List<SwitchbackUnit>? served = _servedUnitsDiffer(flush.exposures);
+    bool sent(final Exposure exposure) {
+      final List<SwitchbackUnit>? own = _servedUnits[exposure];
+      return served == null || (own != null && _sameUnits(own, served));
     }
 
-    // Drain the batch from the queue before the async publish, so events
-    // queued while it is in flight are not resent and a failed batch can be
-    // put back in front of them.
-    final List<Exposure> exposures;
-    final List<GoalAchievement> achievements;
-    if (served == null) {
-      exposures = List.of(_exposures);
-      achievements = List.of(_achievements);
-      _exposures.clear();
-      _achievements.clear();
-    } else {
-      final List<SwitchbackUnit> units = served;
-      bool sent(final Exposure exposure) {
-        final List<SwitchbackUnit>? own = _servedUnits[exposure];
-        return own != null &&
-            planned!.contains(exposure) &&
-            _sameUnits(own, units);
-      }
-
-      exposures = _exposures.where(sent).toList();
-      achievements = [];
-      _exposures.removeWhere(sent);
-    }
-    final int eventCount = exposures.length + achievements.length;
-    _pendingCount -= eventCount;
+    final List<Exposure> exposures = flush.exposures.where(sent).toList();
+    final List<GoalAchievement> achievements =
+        served == null ? List.of(flush.achievements) : [];
+    final int held = flush.length - exposures.length - achievements.length;
+    _heldCount += held;
 
     void restore(dynamic error) {
-      if (nested) {
-        _nestedFailures++;
-        _nestedError = error;
-      }
-      _exposures.insertAll(0, exposures);
-      _achievements.insertAll(0, achievements);
-      _pendingCount += eventCount;
+      _exposures.insertAll(0, flush.exposures);
+      _achievements.insertAll(0, flush.achievements);
+      _pendingCount += flush.length;
+      _heldCount -= held;
       _logError(error);
-      result.completeError(error);
+      flush.result.completeError(error);
+    }
+
+    void delivered(final PublishEvent event) {
+      if (held == 0) {
+        flush.result.complete();
+        _logEvent(EventType.publish, event);
+        return;
+      }
+      flush.exposures.removeWhere(sent);
+      _logEvent(EventType.publish, event);
+      _heldCount -= held;
+      _sendNext(flush);
     }
 
     try {
@@ -822,20 +799,15 @@ class Context {
 
       // Restored rather than cleared, so a nested publish() does not hide
       // the outer publisher from a close() it makes afterwards.
-      final bool wasPublisherRunning = _publisherRunning;
-      _publisherRunning = true;
+      final _Flush? outer = _running;
+      _running = flush;
       try {
-        _eventHandler.publish(this, event).future.then((_) {
-          if (served == null) {
-            result.complete();
-            _logEvent(EventType.publish, event);
-          } else {
-            _logEvent(EventType.publish, event);
-            _sendNext(result, nested, planned, pass);
-          }
-        }, onError: restore);
+        _eventHandler
+            .publish(this, event)
+            .future
+            .then((_) => delivered(event), onError: restore);
       } finally {
-        _publisherRunning = wasPublisherRunning;
+        _running = outer;
       }
     } catch (error) {
       restore(error);
@@ -847,15 +819,13 @@ class Context {
           SwitchbackUnit(unitType, _units[unitType]!)
       ];
 
-  // The units of the first queued exposure (of [planned], when given) served
-  // with units other than the current ones, or null when there is none.
-  List<SwitchbackUnit>? _servedUnitsDiffer(final Set<Exposure>? planned) {
+  // The units of the first of [exposures] served with units other than the
+  // current ones, or null when there is none.
+  List<SwitchbackUnit>? _servedUnitsDiffer(final List<Exposure> exposures) {
     List<SwitchbackUnit>? current;
-    for (final Exposure exposure in _exposures) {
+    for (final Exposure exposure in exposures) {
       final List<SwitchbackUnit>? served = _servedUnits[exposure];
-      if (served != null &&
-          (planned == null || planned.contains(exposure)) &&
-          !_sameUnits(served, current ??= _currentUnits())) {
+      if (served != null && !_sameUnits(served, current ??= _currentUnits())) {
         return served;
       }
     }
@@ -1756,19 +1726,20 @@ class Context {
       if (!assignment._hasVariables) {
         continue;
       }
+      final Map<String, dynamic> variables = assignment.variables;
       if (!peek && !assignment.exposed) {
         _triggerExposures(assignment);
       }
-      if (assignment.variables.containsKey(key) &&
+      if (variables.containsKey(key) &&
           (assignment.assigned ||
               assignment.overridden ||
               assignment._ruleOverride)) {
-        return assignment.variables[key];
+        return variables[key];
       }
       if (assignment._suppressed &&
           !assignment.overridden &&
           !assignment._ruleOverride) {
-        suppressedFallback ??= assignment.variables;
+        suppressedFallback ??= variables;
       }
     }
     if (suppressedFallback != null && suppressedFallback.containsKey(key)) {
@@ -1795,7 +1766,7 @@ class Context {
       _timeout ??= Timer(Duration(milliseconds: _publishDelay), () {
         // The failure is already reported through the event logger and the
         // events stay queued for the next publish.
-        _flush(true).catchError((_) {});
+        _flush().catchError((_) {});
       });
     }
   }
@@ -2018,7 +1989,6 @@ class Context {
   static const String _randomizationSwitchback = 'switchback';
   static const String _switchbackKeySeparator = '\u001f';
   static const int _switchbackRetainedPeriods = 2;
-  static const int _switchbackPublishPasses = 2;
   // The Collector's switchback anchor bounds (Registry): an anchor must be
   // hour aligned and in [0, 10000-01-01T00:00:00Z).
   static const int _switchbackAnchorAlignmentMs = 3600000;
@@ -2043,11 +2013,14 @@ class Context {
   final Map<String, int> _overrides = {};
   final Map<String, int> _cassignments = {};
   int _pendingCount = 0;
+  // Events a flush took from the queue and has not handed to the publisher yet.
+  int _heldCount = 0;
   int _attrsSeq = 0;
   bool _closing = false;
   bool _closed = false;
   bool _refreshing = false;
-  bool _publisherRunning = false;
+  // The flush whose batch the publisher is being called with.
+  _Flush? _running;
   bool _refreshInstalled = false;
   bool _closeFailed = false;
   bool _automaticRefresh = false;
@@ -2056,9 +2029,6 @@ class Context {
   Completer<void>? _closingFuture;
   Completer<void>? _refreshFuture;
   final Set<Future<void>> _inFlightFlushes = <Future<void>>{};
-  int _nestedFailures = 0;
-  Object? _nestedError;
-  int _nestedSends = 0;
   Timer? _timeout;
   Timer? _refreshTimer;
 }
@@ -2078,6 +2048,26 @@ Context createClientContext(
         final String? environment}) =>
     Context._(clock, config, dataFuture, dataProvider, eventHandler,
         variableParser, audienceMatcher, eventLogger, application, environment);
+
+// The events one flush took from the queue and has not delivered yet, in queue
+// order.
+class _Flush {
+  _Flush(this.result, this.nested, final List<Exposure> exposures,
+      final List<GoalAchievement> achievements)
+      : exposures = List.of(exposures),
+        achievements = List.of(achievements) {
+    exposures.clear();
+    achievements.clear();
+  }
+
+  final Completer<void> result;
+  // The flushes started inside the publisher during the same call.
+  final List<Future<void>> nested;
+  final List<Exposure> exposures;
+  final List<GoalAchievement> achievements;
+
+  int get length => exposures.length + achievements.length;
+}
 
 // The contexts [Context.create] made, as opposed to an app's own class that
 // implements [Context] (a fake, say), which has none of the private members.
@@ -2401,19 +2391,25 @@ class _HoldoutAssignment {
 /// so the pair never spans a switchback period boundary. Used by the Flutter
 /// `TreatmentBuilder`; not exported from the package.
 ///
-/// An app's own class that implements [Context] has only its public members:
-/// the variables are those it reports for the experiment's keys.
+/// An app's own class that implements [Context] has only its public members,
+/// which read a variable across experiments: the variables are then those of
+/// the keys no other experiment defines.
 MapEntry<int, Map<String, dynamic>> exposedTreatmentWithVariables(
     final Context context, final String experimentName) {
   if (_sdkContexts[context] == true) {
-    final _Assignment assignment = context._exposedAssignment(experimentName);
-    return MapEntry(assignment.variant, assignment.variables);
+    return context._exposedTreatment(experimentName);
   }
   final int variant = context.getTreatment(experimentName);
-  return MapEntry(variant, {
-    for (final MapEntry<String, List<String>> entry
-        in context.getVariableKeys().entries)
-      if (entry.value.contains(experimentName))
-        entry.key: context.peekVariableValue(entry.key, null),
+  final Map<String, dynamic> variables = {};
+  context.getVariableKeys().forEach((key, experiments) {
+    if (experiments.length == 1 && experiments.single == experimentName) {
+      final dynamic value = context.peekVariableValue(key, _noValue);
+      if (!identical(value, _noValue)) {
+        variables[key] = value;
+      }
+    }
   });
+  return MapEntry(variant, variables);
 }
+
+const Object _noValue = Object();

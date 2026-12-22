@@ -10,7 +10,7 @@ See the [changelog](CHANGELOG.md) for the behaviour changes in 3.0, switchback e
 | --- | --- |
 | `Context(clock, config, ...)` | `Context.create(clock, config, ...)`, or `ABSmartly.createContext` / `createContextWith` |
 | `Context.create(..., application: ..., environment: ...)`: these two parameters | `ABSmartly.createContext` or `createContextWith`, which take them from `ClientConfig` |
-| `class MyContext extends Context` | Not supported. Wrap a context, or implement `Context` for a test fake |
+| `class MyContext extends Context` | Not supported. Implement `Context` for a test fake, or a wrapper that forwards to a context. Give the Flutter widgets the context the SDK created: for a class of your own, `TreatmentBuilder` receives only the variables whose key no other experiment defines |
 | `class MyContext implements Context` | Still supported. Remove the members listed below |
 
 ## `Context` methods
@@ -26,8 +26,8 @@ See the [changelog](CHANGELOG.md) for the behaviour changes in 3.0, switchback e
 | `setDataFailed(error)` | None. A context fails when its `ContextDataProvider` does; read `isFailed()` and `readyError()` |
 | `flush()` | `publish()` |
 | `checkReady(...)`, `checkNotClosed()` | `isReady()`, `isClosed()`, `isClosing()` |
-| `setTimeout()`, `clearTimeout()` | `ContextConfig.setPublishDelay` |
-| `setRefreshTimer()`, `clearRefreshTimer()` | `ContextConfig.setRefreshInterval` |
+| `setTimeout()`, `clearTimeout()` | None on an existing context. `ContextConfig.setPublishDelay` sets the delay when the context is created, and `publish()` sends at once |
+| `setRefreshTimer()`, `clearRefreshTimer()` | None on an existing context. `ContextConfig.setRefreshInterval` sets the interval when the context is created, and `refresh()` refreshes at once |
 | `logEvent(...)`, `logError(...)` | A `ContextEventLogger` receives the events |
 | `getUnitHash(...)`, `getVariantAssigner(...)`, `experimentMatches(...)` | None. They are steps of an assignment |
 

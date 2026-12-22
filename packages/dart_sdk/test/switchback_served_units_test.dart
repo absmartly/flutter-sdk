@@ -357,6 +357,9 @@ void main() {
       if (type == EventType.publish) context.getTreatment('exp_b');
     };
     await context.publish();
+    expect(context.getPendingCount(), 1);
+    capture.onEvent = null;
+    await context.publish();
     expect(context.getPendingCount(), 0);
     expect(batches(), [
       [
@@ -383,6 +386,7 @@ void main() {
       }
     };
     await context.publish();
+    await pumpEventQueue();
     expect(context.getPendingCount(), 0);
     expect(batches(), [
       [
@@ -407,27 +411,6 @@ void main() {
     await context.publish();
     expect(context.getPendingCount(), 0);
     expect(publisher.events, hasLength(2));
-  });
-
-  test('callbacks that queue an earlier batch on every send end the publish',
-      () async {
-    final context = await create([switchback(1, 'exp_sb', 2, hour)]);
-    context.getTreatment('exp_sb');
-    context.setUnit('extra0', 'u0');
-    publisher.onPublish = (call) {
-      if (call > 4) throw StateError('unbounded drain');
-      context.setOverride('exp_sb', call % 2);
-      context.getTreatment('exp_sb');
-      context.setUnit('extra$call', 'u$call');
-      return null;
-    };
-    await context.publish();
-    expect(publisher.events, hasLength(2));
-    expect(context.getPendingCount(), 1);
-    publisher.onPublish = null;
-    await context.close();
-    expect(context.isClosed(), isTrue);
-    expect(publisher.events, hasLength(3));
   });
 
   test('close sends the earlier batch first and closes once', () async {
@@ -487,5 +470,136 @@ void main() {
     expect(context.getPendingCount(), 0);
     expect(publisher.events, hasLength(2));
     expect(events(log, EventType.close), 1);
+  });
+
+  test('a publish covers its queue however often callbacks add units',
+      () async {
+    final context = await create([switchback(1, 'exp_sb', 2, hour)]);
+    context.getTreatment('exp_sb');
+    context.setUnit('extra0', 'u0');
+    context.track('goal', null);
+    publisher.onPublish = (call) {
+      context.setOverride('exp_sb', call % 2);
+      context.getTreatment('exp_sb');
+      context.setUnit('extra$call', 'u$call');
+      return null;
+    };
+    await context.publish();
+    expect(publisher.sent, [
+      ['exp_sb'],
+      ['goal']
+    ]);
+    // What the callbacks queued waits for the next publish.
+    expect(context.getPendingCount(), 2);
+    publisher.onPublish = null;
+    await context.close();
+    expect(context.isClosed(), isTrue);
+    expect(publisher.sent.last, ['exp_sb', 'exp_sb']);
+  });
+
+  for (final nested in ['publish', 'close']) {
+    for (final fails in [true, false]) {
+      test(
+          'a nested $nested leaves the later batches to the outer publish '
+          '(earlier one ${fails ? 'fails' : 'succeeds'})', () async {
+        final context = await create(
+            [_linked(1, 'exp_a'), switchback(2, 'exp_b', 2, hour)]);
+        context.getTreatment('exp_a');
+        context.setUnit('user_id', 'u1');
+        context.getTreatment('exp_b');
+        context.setUnit('device_id', 'd1');
+        context.track('goal', null);
+        int? pending;
+        publisher.onPublish = (call) {
+          if (call == 1) {
+            pending = context.getPendingCount();
+            unawaited(
+                nested == 'publish' ? context.publish() : context.close());
+            return fails ? Future<void>.error(failure) : null;
+          }
+          return null;
+        };
+        final outer = context.publish();
+        if (fails) {
+          await expectLater(outer, throwsA(failure));
+        } else {
+          await outer;
+        }
+        expect(pending, 2);
+        if (fails && nested == 'publish') {
+          expect(publisher.sent, [
+            ['exp_a']
+          ]);
+          expect(context.getPendingCount(), 3);
+          await context.publish();
+        }
+        await pumpEventQueue();
+        expect(publisher.sent.skip(fails ? 1 : 0), [
+          ['exp_a'],
+          ['exp_b'],
+          ['goal']
+        ]);
+        expect(context.getPendingCount(), 0);
+        expect(context.isClosed(), nested == 'close');
+      });
+    }
+  }
+
+  test('a nested batch that fails in an earlier batch is not resent', () async {
+    final context = await withEarlierExposure();
+    context.track('g0', null);
+    Object? nested;
+    publisher.onPublish = (call) {
+      if (call == 1) {
+        context.track('g1', null);
+        context.track('g2', null);
+        // Awaited by the publisher, so its delivery ends after it.
+        return context.publish().then((_) {}, onError: (Object e) {
+          nested = e;
+        });
+      }
+      return call == 2 ? Future<void>.error(failure) : null;
+    };
+    await expectLater(context.publish(), throwsA(failure));
+    expect(nested, failure);
+    expect(publisher.sent, [
+      ['exp_sb'],
+      ['g1', 'g2'],
+      ['g0']
+    ]);
+    expect(context.getPendingCount(), 2);
+    await context.publish();
+    expect(publisher.sent.last, ['g1', 'g2']);
+    expect(context.getPendingCount(), 0);
+  });
+
+  test('a publish waits for one made in a later batch of a nested publish',
+      () async {
+    final context = await create([_linked(1, 'exp_a')]);
+    context.peekTreatment('exp_a');
+    context.setUnit('user_id', 'u1');
+    context.track('g0', null);
+    publisher.onPublish = (call) {
+      if (call == 1) {
+        context.getTreatment('exp_a');
+        context.track('g1', null);
+        unawaited(context.publish());
+      } else if (call == 3) {
+        context.track('g2', null);
+        unawaited(context.publish().catchError((_) {}));
+      }
+      return call == 4
+          ? Future<void>.delayed(const Duration(milliseconds: 5))
+              .then((_) => throw failure)
+          : null;
+    };
+    await expectLater(context.publish(), throwsA(failure));
+    expect(publisher.sent, [
+      ['g0'],
+      ['exp_a'],
+      ['g1'],
+      ['g2']
+    ]);
+    expect(context.getPendingCount(), 1);
   });
 }

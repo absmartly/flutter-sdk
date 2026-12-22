@@ -66,8 +66,7 @@ Future<Context> _create(ControlledPublisher publisher) async {
   return created;
 }
 
-// Uses only the public API, so it runs unchanged against 2.2.0, on the VM and
-// under dart2js.
+// Uses only the public API; runs on the VM and under dart2js.
 void main() {
   late Context context;
 
@@ -130,73 +129,63 @@ void main() {
     });
   }
 
-  test('an app-side publish waits for a batch its publisher sent meanwhile',
-      () async {
-    final publisher = await start(publishSecond);
-    final publishing = context.publish();
-    publisher.deliveries[0].complete();
-
-    await expectWaitsAndRetries(
-        publishing,
-        publisher.deliveries[1],
-        [
-          ['first'],
-          ['exp', 'second'],
-          ['exp', 'second'],
-        ],
-        publisher);
-  });
-
-  test('an app-side publish retries a nested batch that fails first', () async {
-    final publisher = await start(publishSecond);
-    final publishing = context.publish();
-    publisher.deliveries[1].completeError(Exception('nested failed first'));
-    await Future<void>.delayed(Duration.zero);
-    publisher.deliveries[0].complete();
-    await publishing.timeout(const Duration(seconds: 2));
-
-    expect(context.getPendingCount(), 0);
-    expect(publisher.sent, [
-      ['first'],
-      ['exp', 'second'],
-      ['exp', 'second'],
-    ]);
-  });
-
-  test('an app-side publish ends when every nested batch keeps failing',
-      () async {
-    final publisher = await start(() {}, held: 0);
-    // Each top-level batch nests a goal whose delivery always fails, so a
-    // retry of that goal nests (and fails) again.
-    var depth = 0;
-    publisher.onPublish = (_) {
-      if (depth > 0) {
-        return Future<void>.error(Exception('nested failed'));
+  // A batch that fails is not sent again by the same call, as in the Java and
+  // JavaScript SDKs: the call fails, and the next one sends it.
+  for (final order in ['after', 'before']) {
+    test(
+        'an app-side publish fails with a nested batch that fails $order its '
+        'own is delivered', () async {
+      final publisher = await start(publishSecond);
+      var settled = false;
+      Object? error;
+      final publishing = context.publish().then((_) {}, onError: (Object e) {
+        error = e;
+      }).whenComplete(() => settled = true);
+      final failure = Exception('nested failed');
+      if (order == 'before') {
+        publisher.deliveries[1].completeError(failure);
+        await Future<void>.delayed(Duration.zero);
+        publisher.deliveries[0].complete();
+      } else {
+        publisher.deliveries[0].complete();
+        await Future<void>.delayed(Duration.zero);
+        expect(settled, isFalse);
+        publisher.deliveries[1].completeError(failure);
       }
-      // Stops nesting after 20 batches, so an unbounded retry fails the
-      // length check below instead of hanging.
-      if (publisher.events.length > 20) {
-        return Future<void>.error(StateError('runaway retries'));
+      await publishing.timeout(const Duration(seconds: 2));
+
+      expect(error, same(failure));
+      expect(context.getPendingCount(), 2);
+      expect(publisher.sent, [
+        ['first'],
+        ['exp', 'second'],
+      ]);
+
+      await context.publish();
+      expect(context.getPendingCount(), 0);
+      expect(publisher.sent.last, ['exp', 'second']);
+      expect(publisher.sent, hasLength(3));
+    });
+  }
+
+  test('an app-side publish waits for a publish nested in a nested one',
+      () async {
+    final publisher = await start(() {}, held: 3);
+    publisher.onPublish = (call) {
+      if (call < 3) {
+        context.track('nested_$call', null);
+        context.publish().catchError((_) {});
       }
-      depth++;
-      context.track('nested', null);
-      context.publish().catchError((_) {});
-      depth--;
       return null;
     };
-    Object? error;
-    try {
-      await context.publish().timeout(const Duration(seconds: 2));
-    } catch (e) {
-      error = e;
-    }
-
-    // The resent nested goal failed again: the app is told, and the goal
-    // stays queued for its next publish.
-    expect(error, isA<Exception>());
-    expect(error, isNot(isA<TimeoutException>()));
-    expect(publisher.events.length, lessThan(10));
-    expect(context.getPendingCount(), greaterThan(0));
+    final failure = Exception('innermost failed');
+    final publishing = expectLater(context.publish(), throwsA(same(failure)));
+    publisher.deliveries[0].complete();
+    publisher.deliveries[1].complete();
+    await Future<void>.delayed(Duration.zero);
+    publisher.deliveries[2].completeError(failure);
+    await publishing;
+    expect(context.getPendingCount(), 1);
   });
 
   test('an app-side publish succeeds when its nested batches are delivered',
@@ -223,28 +212,19 @@ void main() {
   test('an app-side publish does not report an earlier nested failure',
       () async {
     final publisher = await start(() {}, held: 0);
-    var depth = 0;
-    var nestedToFail = 1 << 30;
-    publisher.onPublish = (_) {
-      if (depth > 0) {
-        return nestedToFail-- > 0
-            ? Future<void>.error(Exception('earlier'))
-            : null;
+    var fails = true;
+    publisher.onPublish = (call) {
+      if (call == 1) {
+        context.track('nested', null);
+        context.publish().catchError((_) {});
+        return null;
       }
-      depth++;
-      context.track('nested', null);
-      context.publish().catchError((_) {});
-      depth--;
-      return null;
+      return fails ? Future<void>.error(Exception('earlier')) : null;
     };
-    // Every nested batch of this call fails, so the call fails with it.
     await expectLater(context.publish(), throwsException);
+    expect(context.getPendingCount(), 1);
 
-    // In the next call only the first nested batch fails; its resend nests a
-    // batch that is delivered, so the call succeeds and the earlier nested
-    // failure is not reported.
-    nestedToFail = 1;
-    context.track('again', null);
+    fails = false;
     await context.publish().timeout(const Duration(seconds: 2));
     expect(context.getPendingCount(), 0);
   });

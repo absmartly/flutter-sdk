@@ -121,7 +121,7 @@ context.setUnits({
 
 > **Switchback experiments:** a unit added after a switchback was read does not change that period's variant or exposure: the exposure is published in its own batch with the units it was served with, and the new unit counts from the next period. If none of the switchback's linked units was set at that read, it is resolved again once one is. See [Switchback Experiments](https://github.com/absmartly/flutter-sdk#switchback-experiments) in the repository README.
 >
-> **Re-entrant reads from app callbacks:** a read your code makes while the SDK is still running another one (from an event logger, or from a custom audience deserializer) is served, but the read that follows it has no consistency guarantee: it may or may not queue an exposure, and a unit experiment may be exposed twice.
+> **Re-entrant reads from app callbacks:** a read your code makes while the SDK is still running another one (from an event logger, or from a custom audience deserializer) is served, but the read that follows it has no consistency guarantee: it may or may not queue an exposure. An experiment read from a custom audience deserializer while it is being read may be exposed twice, as in the Java and JavaScript SDKs.
 
 ## Basic Usage
 
@@ -342,7 +342,7 @@ TreatmentBuilder(
 )
 ```
 
-`variant` and `variables` come from the same resolution, so they never span a switchback period boundary.
+`variant` and `variables` come from the same resolution, so they never span a switchback period boundary. This holds for a context the SDK created. For a class of your own that implements `Context`, `variables` has only the keys no other experiment defines.
 
 ### TreatmentSwitch Widget
 

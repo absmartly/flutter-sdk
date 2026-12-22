@@ -42,9 +42,11 @@ class _Fake implements Context {
   Map<String, List<String>> getVariableKeys() => {
         'price': ['exp'],
         'other': ['another'],
+        'shared': ['another', 'exp'],
       };
   @override
-  dynamic peekVariableValue(String key, dynamic defaultValue) => 20;
+  dynamic peekVariableValue(String key, dynamic defaultValue) =>
+      key == 'price' ? 20 : 'of another experiment';
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }

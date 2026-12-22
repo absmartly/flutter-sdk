@@ -95,7 +95,6 @@ abstract class SwitchbackAssigner {
     return permutation;
   }
 
-  // The divisor is always positive here.
   static BigInt floorDiv(final BigInt dividend, final BigInt divisor) {
     final BigInt q = dividend ~/ divisor;
     return (dividend.remainder(divisor) != BigInt.zero && dividend.isNegative)

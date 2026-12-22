@@ -8,6 +8,7 @@ import 'package:absmartly_dart/src/context_data_provider.dart';
 import 'package:absmartly_dart/src/default_audience_deserializer.dart';
 import 'package:absmartly_dart/src/default_variable_parser.dart';
 import 'package:absmartly_dart/src/json/context_data.dart';
+import 'package:absmartly_dart/src/json/context_holdout.dart';
 import 'package:absmartly_dart/src/json/experiment.dart';
 import 'package:absmartly_dart/src/json/experiment_variant.dart';
 import 'package:test/test.dart';
@@ -159,9 +160,9 @@ void main() {
     await context.publish();
     expect(publisher.sent, [
       ['exp_a'],
-      ['exp_b'],
-      ['exp_late']
+      ['exp_b']
     ]);
+    expect(context.getPendingCount(), 1);
   });
 
   test('a unit added since the read does not move the exposure instant',
@@ -178,34 +179,24 @@ void main() {
 
   test('a nested failure after an earlier batch fails the outer publish',
       () async {
-    final context = await create([linked(1, 'exp_a'), linked(2, 'exp_b')]);
+    final context = await create([linked(1, 'exp_a')]);
     context.peekTreatment('exp_a');
-    context.peekTreatment('exp_b');
     context.setUnit('user_id', 'u1');
     context.track('g0', null);
     final failure = Exception('down');
     publisher.onPublish = (call) {
-      // 1: the outer batch, 2: its nested goal, 3: the follow-up, 4 and 5: the
-      // nested publish's earlier and main batches.
-      if (call == 1 || call == 2) {
-        context.track('g$call', null);
-        if (call == 1) context.publish().catchError((_) {});
-      } else if (call == 3) {
+      if (call == 1) {
         context.getTreatment('exp_a');
-        context.track('g3', null);
-        context.publish().catchError((_) {});
-      } else if (call == 5) {
-        return Future<void>.error(failure);
+        context.track('g1', null);
+        unawaited(context.publish());
       }
-      return null;
+      return call == 3 ? Future<void>.error(failure) : null;
     };
     await expectLater(context.publish(), throwsA(failure));
     expect(publisher.sent, [
       ['g0'],
-      ['g1'],
-      ['g2'],
       ['exp_a'],
-      ['g3']
+      ['g1']
     ]);
     expect(context.getPendingCount(), 1);
   });
@@ -294,5 +285,116 @@ void main() {
     expect(publisher.sent, [
       ['exp_sb', 'goal']
     ]);
+  });
+
+  test('data installed while a warm slot is checked does not repeat it',
+      () async {
+    Experiment of(int id) => switchback(id, 'exp_sb', 2, hour)
+      ..audience = '{"filter":[{"eq":[{"var":"tier"},{"value":"gold"}]}]}';
+    final context = await create([of(1)]);
+    context.peekTreatment('exp_sb');
+    context.setAttribute('tier', 'gold');
+    hooked.hooks.add(pendingRefresh(context, [of(2)]));
+    context.getTreatment('exp_sb');
+    context.getTreatment('exp_sb');
+    context.getTreatment('exp_sb');
+    await refresh(context, [of(2)]);
+    context.getTreatment('exp_sb');
+    expect(ids(), [1, 2]);
+  });
+
+  group('a read whose exposure logger refreshes', () {
+    Experiment of(Object value) => sb(2, hour)
+      ..fullOnVariant = 1
+      ..variants = [
+        ExperimentVariant(name: 'A', config: null),
+        ExperimentVariant(name: 'B', config: '{"sb.arm":"$value"}')
+      ];
+    late Context context;
+    dynamic nested;
+    setUp(() async {
+      context = await create([of('old')]);
+      context.peekTreatment('exp_sb');
+      final install = pendingRefresh(context, [of('new')]);
+      capture.onExposure = (context, _) {
+        install();
+        nested = context.peekVariableValue('sb.arm', null);
+      };
+    });
+
+    test('keeps the variables of its treatment', () {
+      final treatment = exposedTreatmentWithVariables(context, 'exp_sb');
+      expect(nested, 'new');
+      expect(treatment.key, 1);
+      expect(treatment.value, {'sb.arm': 'old'});
+      expect(context.getVariableValue('sb.arm', null), 'new');
+    });
+
+    test('keeps its variable', () {
+      expect(context.getVariableValue('sb.arm', null), 'old');
+      expect(nested, 'new');
+      expect(context.getVariableValue('sb.arm', null), 'new');
+    });
+  });
+
+  test('a covered variable keeps its value when the logger refreshes',
+      () async {
+    ContextData of(String value) => ContextData(experiments: [
+          asUnit(sb(2, hour))
+            ..id = 9
+            ..name = 'exp_unit'
+            ..fullOnVariant = 1
+            ..holdoutIds = [11]
+            ..variants = [
+              ExperimentVariant(name: 'A', config: '{"k":"unit"}'),
+              ExperimentVariant(name: 'B', config: null)
+            ],
+          switchback(10, 'exp_sb', 2, hour)
+            ..fullOnVariant = 1
+            ..variants = [
+              ExperimentVariant(name: 'A', config: null),
+              ExperimentVariant(name: 'B', config: '{"k":"$value"}')
+            ]
+        ], holdouts: [
+          ContextHoldout(
+              id: 11,
+              name: 'holdout',
+              iteration: 1,
+              unitType: unitType,
+              seedHi: 1,
+              seedLo: 2,
+              split: const [0.0, 1.0])
+        ]);
+    final context = await create([]);
+    provider.next = Completer<ContextData>()..complete(of('old'));
+    await context.refresh();
+    context.peekTreatment('exp_sb');
+    provider.next = Completer<ContextData>.sync();
+    unawaited(context.refresh());
+    capture.onExposure = (context, exposure) {
+      if (exposure.name == 'exp_sb') {
+        provider.next.complete(of('new'));
+        context.peekVariableValue('k', null);
+      }
+    };
+    expect(context.getVariableValue('k', null), 'old');
+    expect(context.getVariableValue('k', null), 'new');
+  });
+
+  // Reference behaviour: java-sdk 1.x and javascript-sdk expose [1, 1, 2] too.
+  test('a read whose nested read is followed by a replacement exposes both',
+      () async {
+    Experiment of(int id) =>
+        switchback(id, 'exp_sb', 2, hour)..audience = anyone;
+    final context = await create([of(1)]);
+    final install = pendingRefresh(context, [of(2)]);
+    hooked.hooks.add(() {
+      context.getTreatment('exp_sb');
+      install();
+    });
+    context.getTreatment('exp_sb');
+    context.getTreatment('exp_sb');
+    context.getTreatment('exp_sb');
+    expect(ids(), [1, 1, 2]);
   });
 }
