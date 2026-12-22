@@ -633,9 +633,8 @@ class Context {
       final Future<void>? earlier = _nestedClose;
       if (earlier == null) {
         queued = _nestedClose = _sendNested(caller.nested);
-        queued.then((_) {}, onError: (_) {});
       } else {
-        queued = caller.isWithin(earlier) ? Future.value() : earlier;
+        queued = caller.result.future == earlier ? Future.value() : earlier;
       }
     }
 
@@ -753,8 +752,7 @@ class Context {
         .then((_) {}, onError: (_) {})
         .whenComplete(() => _inFlightFlushes.remove(future));
 
-    final _Flush flush =
-        _Flush(result, _running, calls, _exposures, _achievements);
+    final _Flush flush = _Flush(result, calls, _exposures, _achievements);
     _pendingCount = 0;
     _sendNext(flush);
     return future;
@@ -2080,7 +2078,7 @@ Context createClientContext(
 // The events one flush took from the queue and has not delivered yet, in queue
 // order.
 class _Flush {
-  _Flush(this.result, this.outer, this.nested, final List<Exposure> exposures,
+  _Flush(this.result, this.nested, final List<Exposure> exposures,
       final List<GoalAchievement> achievements)
       : exposures = List.of(exposures),
         achievements = List.of(achievements) {
@@ -2089,18 +2087,12 @@ class _Flush {
   }
 
   final Completer<void> result;
-  // The flush whose publisher call started this one.
-  final _Flush? outer;
   // The flushes started inside the publisher during the same call.
   final List<Future<void>> nested;
   final List<Exposure> exposures;
   final List<GoalAchievement> achievements;
 
   int get length => exposures.length + achievements.length;
-
-  // Whether [flush] is the future of this flush or of one around it.
-  bool isWithin(final Future<void> flush) =>
-      result.future == flush || (outer?.isWithin(flush) ?? false);
 }
 
 // The contexts [Context.create] made, as opposed to an app's own class that

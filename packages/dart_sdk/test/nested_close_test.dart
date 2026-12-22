@@ -315,6 +315,47 @@ void main() {
     ]);
   });
 
+  test('a nested close after a failed one sends again', () async {
+    final publisher = await start(() {}, held: 0);
+    publisher.onPublish = (call) {
+      if (call == 1 || call == 3) {
+        context.track('nested$call', null);
+        context.close();
+      }
+      return call == 2 ? Future<void>.error(Exception('failed')) : null;
+    };
+    await expectLater(context.publish(), throwsException);
+    await pumpEventQueue();
+    expect(context.isClosing(), isFalse);
+    await context.publish();
+    await pumpEventQueue();
+    expect(publisher.sent, [
+      ['first'],
+      ['nested1'],
+      ['nested1'],
+      ['nested3'],
+    ]);
+    expect(context.isClosed(), isTrue);
+  });
+
+  test('an app-side publish fails with the first of two nested errors',
+      () async {
+    final publisher = await start(() {
+      for (final name in ['a', 'b']) {
+        context.track(name, null);
+        context.publish().catchError((_) {});
+      }
+    }, held: 3);
+    final failing = expectLater(
+        context.publish(),
+        throwsA(isA<Exception>()
+            .having((e) => '$e', 'message', 'Exception: a failed')));
+    publisher.deliveries[0].complete();
+    publisher.deliveries[1].completeError(Exception('a failed'));
+    publisher.deliveries[2].completeError(Exception('b failed'));
+    await failing;
+  });
+
   test('an app-side publish succeeds when its nested batches are delivered',
       () async {
     final publisher = await start(() {}, held: 0);
