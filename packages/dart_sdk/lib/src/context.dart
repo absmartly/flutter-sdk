@@ -1253,6 +1253,7 @@ class Context {
       return;
     }
     epoch.replaced = true;
+    epoch.exposedBefore.clear();
     for (final int? period in [null, ...epoch.periods]) {
       final Assignment? slot = assignmentCache_[period == null
           ? _unscheduledCacheKey(experimentName)
@@ -1660,7 +1661,7 @@ class Context {
       return null;
     }
     final Assignment? cached = assignmentCache_[experimentName];
-    if (cached is! _SdkAssignment || cached.grid != null) {
+    if (cached is! _SdkAssignment || cached.grid != null || cached.separate) {
       return null;
     }
     final ExperimentVariables? experiment = _sdkIndex[experimentName];
@@ -1765,7 +1766,7 @@ class Context {
             _sdkIndex[experimentName], now, custom, override,
             rejected: rejected);
       }
-      experiment = _withGrid(experiment);
+      experiment = _withGrid(experimentName, experiment);
       final ExperimentVariables? current = _sdkIndex[experimentName];
       final bool servesSwitchback =
           experiment != null && experiment._switchback;
@@ -1900,7 +1901,8 @@ class Context {
   // setData installed; 2.x read only its public fields. A switchback is
   // served with the installed definition's grid, or with one built for that
   // Experiment once, so the wrapper serves what the definition serves.
-  ExperimentVariables? _withGrid(final ExperimentVariables? experiment) {
+  ExperimentVariables? _withGrid(
+      final String experimentName, final ExperimentVariables? experiment) {
     if (experiment == null || experiment._grid != null || experiment._built) {
       return experiment;
     }
@@ -1931,7 +1933,7 @@ class Context {
     // The grid, rule key and schedule follow what the served data says now.
     // They are rebuilt only when one of their inputs changed, so a warm read
     // through an override builds nothing.
-    final _ServedSwitchback? held = _servedSwitchbacks[data.name];
+    final _ServedSwitchback? held = _servedSwitchbacks[experimentName];
     final _ServedSwitchback served;
     if (held != null && held.matches(data, _environmentName)) {
       served = held;
@@ -1967,7 +1969,7 @@ class Context {
         built._switchbackGeneration = ++_switchbackGenerationCounter;
       }
       served = _ServedSwitchback(built, grid, data, _environmentName);
-      _servedSwitchbacks[data.name] = served;
+      _servedSwitchbacks[experimentName] = served;
     }
     final ExperimentVariables definition = served.definition;
     return ExperimentVariables()
@@ -2005,6 +2007,8 @@ class Context {
       final Assignment? cached = assignmentCache_[experimentName];
       if (cached != null && _isHiddenResult(cached)) {
         assignmentCache_.remove(experimentName);
+      } else if (cached is _SdkAssignment) {
+        cached.separate = true;
       }
     }
   }
@@ -2015,7 +2019,7 @@ class Context {
   // Per name, the result of the hidden interval in progress.
   final Map<String, _HiddenFallback> _hiddenFallbacks = {};
 
-  // Per name, the definition last served for a switchback only an override
+  // Per name read, the definition last served for a switchback only an override
   // carried to a read, holding the generation its slots belong to. Kept while
   // the installed definition of the name is unchanged.
   final Map<String, _ServedSwitchback> _servedSwitchbacks = {};
@@ -2085,7 +2089,9 @@ class Context {
     }
     // cache miss or out-dated
     final _SdkAssignment assignment = _SdkAssignment()
-      ..resolution = ++_resolutions;
+      ..resolution = ++_resolutions
+      ..separate = _switchbackNames.isNotEmpty &&
+          _switchbackNames.contains(experimentName);
     assignment.name = experimentName;
     assignment.eligible = true;
     assignment._resolvedAt = now ?? 0;
@@ -3318,6 +3324,10 @@ class Assignment {
 // SDK-private fields. Only assignments created by the resolver carry this
 // metadata.
 class _SdkAssignment extends Assignment {
+  // Whether the name was a switchback's when this unit decision was cached or
+  // since: reading it ends a hidden interval and retires replaced slots, so
+  // it is never a plain unit hit.
+  bool separate = false;
   _SwitchbackGrid? grid;
   SwitchbackServing? serving;
   bool silent = false;

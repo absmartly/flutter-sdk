@@ -1064,4 +1064,67 @@ void main() {
     context.lookup = (_, __) => kept;
     expect(context.getTreatment('exp_sb'), draw(moved, 0, 2));
   });
+
+  test('every period exposed before a replacement is exposed afresh', () async {
+    final context = await create([sb(2, hour)..fullOnVariant = 1]);
+    final ExperimentVariables? kept = context.index_['exp_sb'];
+    final List<int> counts = [];
+    Future<void> read(int period) async {
+      h.clock.now = anchor + period * hour + 10;
+      context.getTreatment('exp_sb');
+      counts.add((await h.publishExposures(context)).length);
+    }
+
+    await read(0);
+    await read(1);
+    context.setData(dataOf([sb(2, 2 * hour)]));
+    context.lookup = (_, __) => null;
+    await read(1);
+    context.lookup = (_, __) => kept;
+    await read(1);
+    await read(0);
+    await read(1);
+    expect(counts, [1, 1, 1, 1, 1, 0]);
+  });
+
+  for (final between in ['unit', 'hidden']) {
+    test('a peeked slot keeps its cluster across a $between read', () async {
+      final context = await create([sb(2, hour)]);
+      h.clock.now = anchor + 10;
+      final int arm = draw(clusterKey, 0, 2);
+      expect(context.peekTreatment('exp_sb'), arm);
+      final unit = asUnit(sb(2, hour))..id = 5;
+      context.lookup = (_, __) => between == 'hidden'
+          ? null
+          : (ExperimentVariables()
+            ..data = unit
+            ..variables = ownVariables);
+      context.getTreatment('exp_sb');
+      context.setAttribute(
+          clusterPath,
+          [for (int i = 0; i < 20; ++i) 'store-$i']
+              .firstWhere((key) => draw(key, 0, 2) != arm));
+      context.lookup = null;
+      expect(context.getTreatment('exp_sb'), arm);
+    });
+  }
+
+  test('an install replaces a served switchback of the name it is read under',
+      () async {
+    final context = await create([]);
+    h.clock.now = anchor + 10;
+    final shared = switchback(6, 'exp_shared', 2, hour)..fullOnVariant = 1;
+    context.lookup = (_, __) => ExperimentVariables()
+      ..data = shared
+      ..variables = ownVariables;
+    final List<int> counts = [];
+    for (final String? installed in [null, 'exp_shared', 'exp_sb', null]) {
+      if (installed != null) {
+        context.setData(dataOf([asUnit(switchback(9, installed, 2, hour))]));
+      }
+      context.getTreatment('exp_sb');
+      counts.add((await h.publishExposures(context)).length);
+    }
+    expect(counts, [1, 0, 1, 0]);
+  });
 }

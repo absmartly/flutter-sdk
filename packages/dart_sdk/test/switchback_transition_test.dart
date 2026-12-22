@@ -41,6 +41,11 @@ enum Timing { inLookup, inPeek, before }
 
 enum Kind { switchback, unit, absent }
 
+// How the app answers a read: from a getExperiment override, with
+// definitions carrying the name read or another name two reads share, or by
+// replacing index_ of a plain Context.
+enum Source { lookup, sharedName, plainIndex }
+
 class Step {
   const Step(this.read, [this.install = Install.none]);
 
@@ -57,6 +62,9 @@ const int servedSwitchbackId = 6;
 const int otherSwitchbackId = 7;
 // The id installed first; each replacement takes the next one.
 const int firstId = 100;
+// A second name, whose switchback nothing else changes.
+const String otherName = 'exp_other';
+const int otherNameId = 8;
 
 class _Lookup extends Context {
   _Lookup(
@@ -78,10 +86,13 @@ class _Lookup extends Context {
 
   late ExperimentVariables? Function(ExperimentVariables? Function() lookUp)
       lookup;
+  ExperimentVariables? Function()? otherLookup;
 
   @override
   ExperimentVariables? getExperiment(String experimentName) =>
-      lookup(() => super.getExperiment(experimentName));
+      experimentName == otherName
+          ? otherLookup!()
+          : lookup(() => super.getExperiment(experimentName));
 }
 
 // The installed definition: its kind, and an id unique to each replacement.
@@ -256,16 +267,31 @@ class Model {
 
 Future<String?> mismatch(
     Kind kind, bool overridden, Timing timing, List<Step> steps,
-    {required bool copies}) async {
+    {required bool copies, required Source source}) async {
   final Harness h = Harness(now: anchor - 1);
   final Experiment servedUnit = unitOf(servedUnitId);
   final Experiment servedSwitchback = switchbackOf(servedSwitchbackId);
   final Experiment otherSwitchback = switchbackOf(otherSwitchbackId);
   Installed installed = Installed(kind, firstId);
-  late _Lookup context;
-  await h.create(installed.data,
-      subclass: (clock, config, data, provider, publisher, logger) =>
-          context = _Lookup(clock, config, data, provider, publisher, logger));
+  final bool plain = source == Source.plainIndex;
+  _Lookup? overriding;
+  final Context context = await h.create(installed.data,
+      subclass: plain
+          ? null
+          : (clock, config, data, provider, publisher, logger) => overriding =
+              _Lookup(clock, config, data, provider, publisher, logger));
+  final Experiment onOtherName = switchbackOf(otherNameId);
+  final Set<int> otherSlots = {};
+  if (source == Source.sharedName) {
+    for (final Experiment experiment in [
+      servedSwitchback,
+      otherSwitchback,
+      onOtherName
+    ]) {
+      experiment.name = 'exp_shared';
+    }
+    overriding!.otherLookup = () => served(onOtherName);
+  }
   if (overridden) {
     context.setOverride('exp_sb', 1);
   }
@@ -284,12 +310,13 @@ Future<String?> mismatch(
       context.setData(installed.data);
     }
 
+    void Function()? restore;
     bool pending = step.install != Install.none;
     if (pending && timing == Timing.before) {
       pending = false;
       install();
     }
-    context.lookup = (lookUp) {
+    ExperimentVariables? answer(ExperimentVariables? Function() lookUp) {
       if (pending) {
         pending = false;
         install();
@@ -312,7 +339,28 @@ Future<String?> mismatch(
         case Read.otherScheduled:
           return served(otherSwitchback);
       }
-    };
+    }
+
+    if (plain) {
+      final Map<String, ExperimentVariables> index = context.index_;
+      final ExperimentVariables? installedNow = index['exp_sb'];
+      final ExperimentVariables? answered = answer(() => installedNow);
+      if (!identical(answered, installedNow)) {
+        context.index_ = {if (answered != null) 'exp_sb': answered};
+      }
+      restore = () => context.index_ = index;
+    } else {
+      overriding!.lookup = answer;
+    }
+    if (source == Source.sharedName) {
+      h.capture.exposures.clear();
+      context.getTreatment(otherName);
+      final int now = h.clock.now;
+      final int slot = now < anchor ? -1 : (now - anchor) ~/ hour;
+      expect(h.capture.exposures.map((e) => e.id),
+          otherSlots.add(slot) ? [otherNameId] : isEmpty,
+          reason: '$otherName before $step in $steps');
+    }
     expected.add(model.read(step));
     h.capture.exposures.clear();
     if (timing == Timing.inPeek) {
@@ -323,6 +371,7 @@ Future<String?> mismatch(
     actual.add(h.capture.exposures.isEmpty
         ? null
         : h.capture.exposures.map((e) => e.id).single);
+    restore?.call();
   }
   return '$expected' == '$actual'
       ? null
@@ -402,14 +451,15 @@ void main() {
   }
 
   // One read in the 2.x slot, a read that makes the name a switchback's by
-  // serving or installing one, then any two reads.
-  Iterable<List<Step>> becoming() sync* {
+  // serving or installing one, then any reads, a unit installed again included.
+  Iterable<List<Step>> becoming([int length = 4]) sync* {
     for (final Read first in [Read.unit, Read.hidden]) {
       for (final Step second in [
         for (final Read read in switchbackReads) Step(read),
         ...stepsOf(oneOfEach, [Install.flip])
       ]) {
-        for (final List<Step> rest in sequences(reads, 2)) {
+        for (final List<Step> rest in sequences(
+            [...reads, const Step(Read.unit, Install.flip)], length - 2)) {
           yield [Step(first), second, ...rest];
         }
       }
@@ -417,6 +467,28 @@ void main() {
   }
 
   for (final Kind kind in Kind.values) {
+    for (final Source source in [Source.sharedName, Source.plainIndex]) {
+      for (final bool overridden in [false, true]) {
+        test(
+            'serial transitions expose once (${kind.name} installed, '
+            '${source.name}${overridden ? ', overridden' : ''})', () async {
+          final List<String> failures = [];
+          for (final List<Step> steps in [
+            ...served(kind, sequences(all, 2)),
+            ...served(kind, sequences(reads, 4)),
+            if (kind == Kind.switchback) ...walks(3000, 12) else ...becoming(5)
+          ]) {
+            final String? failure = await mismatch(
+                kind, overridden, Timing.before, steps,
+                copies: false, source: source);
+            if (failure != null) {
+              failures.add(failure);
+            }
+          }
+          expect(failures.length, 0, reason: failures.take(5).join('\n'));
+        });
+      }
+    }
     final Map<String, Iterable<List<Step>>> tables = {
       'three reads, any install': served(kind, sequences(all, 3)),
       'five reads, no install': served(kind, sequences(reads, 5)),
@@ -442,7 +514,7 @@ void main() {
               ++count;
               final String? failure = await mismatch(
                   kind, overridden, timing, steps,
-                  copies: table.endsWith('rebuilt'));
+                  copies: table.endsWith('rebuilt'), source: Source.lookup);
               if (failure != null) {
                 failures.add(failure);
               }
