@@ -1226,14 +1226,23 @@ class Context {
         const DeepCollectionEquality().equals(a, installed._unitIdentity);
   }
 
-  // An epoch is stale once a switchback of another generation is read. Every
-  // identity transition, including an intermediate unit or removed state that
-  // was never looked up, assigns a fresh generation, so a stale epoch never
-  // matches a later identical definition.
-  bool _isSwitchbackEpochStale(
+  // Hands a name's slots to the switchback being read. An equal definition,
+  // whatever its generation (a copy, or one installed under another name),
+  // keeps them, but for those a replacement retired; any other starts afresh.
+  void _claimSlots(
       final String experimentName, final ExperimentVariables entry) {
     final _SwitchbackEpoch? epoch = _switchbackEpochs[experimentName];
-    return epoch != null && epoch.generation != entry._switchbackGeneration;
+    if (epoch == null || epoch.generation == entry._switchbackGeneration) {
+      return;
+    }
+    if (_sameSwitchbackIdentity(epoch.definition, entry)) {
+      if (epoch.replaced) {
+        _dropReplacedSlots(experimentName);
+      }
+      epoch.generation = entry._switchbackGeneration;
+    } else {
+      _dropSwitchbackEpoch(experimentName);
+    }
   }
 
   void _dropSwitchbackEpoch(final String experimentName) {
@@ -1304,8 +1313,8 @@ class Context {
   // for it, which then stays cached like any other.
   void _retainSwitchbackPeriod(final String experimentName,
       final ExperimentVariables entry, final int? periodIndex) {
-    final _SwitchbackEpoch epoch = _switchbackEpochs[experimentName] ??=
-        _SwitchbackEpoch(entry._switchbackGeneration);
+    final _SwitchbackEpoch epoch =
+        _switchbackEpochs[experimentName] ??= _SwitchbackEpoch(entry);
     if (periodIndex == null) {
       return;
     }
@@ -1661,7 +1670,10 @@ class Context {
       return null;
     }
     final Assignment? cached = assignmentCache_[experimentName];
-    if (cached is! _SdkAssignment || cached.grid != null || cached.separate) {
+    if (cached is! _SdkAssignment ||
+        cached.grid != null ||
+        (cached.separate &&
+            (_isHiddenResult(cached) || _hasPendingSlots(experimentName)))) {
       return null;
     }
     final ExperimentVariables? experiment = _sdkIndex[experimentName];
@@ -1744,14 +1756,17 @@ class Context {
       final int resolutionsBefore = _resolutions;
       ExperimentVariables? experiment = getExperiment(experimentName);
       final bool reinstalled = !identical(beforeIndex, _sdkIndex);
-      // Without an install during the lookup, a name that was never a
-      // switchback's has the one unit slot, checked exactly as in 2.x.
+      // Without an install during the lookup, a unit decision is checked
+      // exactly as in 2.x, unless the name's other slots need retiring.
       // A definition the SDK did not build may still be a switchback (see
       // _withGrid); one it built carries its grid.
       if (!reinstalled &&
           (experiment == null || !experiment._switchback) &&
-          (_switchbackNames.isEmpty ||
-              !_switchbackNames.contains(experimentName)) &&
+          (!_isSwitchbackName(experimentName) ||
+              (experiment != null &&
+                  experiment._built &&
+                  !_hasPendingSlots(experimentName) &&
+                  (unitSnapshot == null || !_isHiddenResult(unitSnapshot)))) &&
           (experiment == null || !_isCustomSwitchback(experiment))) {
         ContextCounters.unitLookupChecks++;
         final Assignment? cached = unitSnapshot;
@@ -1778,7 +1793,7 @@ class Context {
         _separateSlots(experimentName);
       }
       final bool separateSlots =
-          servesSwitchback || _switchbackNames.contains(experimentName);
+          servesSwitchback || _isSwitchbackName(experimentName);
       if (separateSlots &&
           !servesSwitchback &&
           _switchbackEpochs[experimentName]?.replaced == true) {
@@ -2013,6 +2028,15 @@ class Context {
     }
   }
 
+  bool _isSwitchbackName(final String experimentName) =>
+      _switchbackNames.isNotEmpty && _switchbackNames.contains(experimentName);
+
+  // Whether a visible unit read ends a hidden interval or retires the slots
+  // of a replaced switchback.
+  bool _hasPendingSlots(final String experimentName) =>
+      _hiddenFallbacks.containsKey(experimentName) ||
+      _switchbackEpochs[experimentName]?.replaced == true;
+
   static bool _isHiddenResult(final Assignment assignment) =>
       assignment is _SdkAssignment && assignment.unitType == null;
 
@@ -2067,8 +2091,8 @@ class Context {
     final bool canUseCache = isInstalledEpoch();
     Assignment? cached;
     if (experiment != null && experiment._switchback) {
-      if (canUseCache && _isSwitchbackEpochStale(experimentName, experiment)) {
-        _dropSwitchbackEpoch(experimentName);
+      if (canUseCache) {
+        _claimSlots(experimentName, experiment);
       }
       // A lookup may return the switchback definition it read before an
       // install it made: that generation's slots serve it while still held.
@@ -2089,9 +2113,7 @@ class Context {
     }
     // cache miss or out-dated
     final _SdkAssignment assignment = _SdkAssignment()
-      ..resolution = ++_resolutions
-      ..separate = _switchbackNames.isNotEmpty &&
-          _switchbackNames.contains(experimentName);
+      ..resolution = ++_resolutions;
     assignment.name = experimentName;
     assignment.eligible = true;
     assignment._resolvedAt = now ?? 0;
@@ -2238,6 +2260,8 @@ class Context {
       assignment._hasVariables = true;
     }
 
+    // Resolving may have run an audience matcher that installed data.
+    assignment.separate = _isSwitchbackName(experimentName);
     assignment._attrsSeq = _attrsSeq;
     // Equivalent reinstalls keep the epoch, even though their wrappers are
     // new. If a nested read already filled this slot, preserve its exposure
@@ -3278,9 +3302,11 @@ class _HiddenFallback {
 // one switchback generation. Indices from different generations are never
 // compared: a changed start or period length re-maps them.
 class _SwitchbackEpoch {
-  _SwitchbackEpoch(this.generation);
+  _SwitchbackEpoch(this.definition)
+      : generation = definition._switchbackGeneration;
 
-  final int generation;
+  final ExperimentVariables definition;
+  int generation;
   // Whether the installed definition changed since.
   bool replaced = false;
   // The slots already exposed when it did.
@@ -3325,8 +3351,7 @@ class Assignment {
 // metadata.
 class _SdkAssignment extends Assignment {
   // Whether the name was a switchback's when this unit decision was cached or
-  // since: reading it ends a hidden interval and retires replaced slots, so
-  // it is never a plain unit hit.
+  // since, so a read of it may have to retire other slots of the name.
   bool separate = false;
   _SwitchbackGrid? grid;
   SwitchbackServing? serving;

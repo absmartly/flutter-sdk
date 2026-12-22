@@ -53,6 +53,21 @@ class _Lookup extends Context {
   }
 }
 
+// Runs [onEvaluate] once, from the next audience evaluation.
+class _InstallingMatcher extends AudienceMatcher {
+  _InstallingMatcher() : super(DefaultAudienceDeserializer());
+
+  void Function()? onEvaluate;
+
+  @override
+  Result? evaluate(String audience, Map<String, dynamic>? attributes) {
+    final hook = onEvaluate;
+    onEvaluate = null;
+    hook?.call();
+    return super.evaluate(audience, attributes);
+  }
+}
+
 void main() {
   late Harness h;
   setUp(() => h = Harness());
@@ -1126,5 +1141,141 @@ void main() {
       counts.add((await h.publishExposures(context)).length);
     }
     expect(counts, [1, 0, 1, 0]);
+  });
+
+  for (final wrapped in [false, true]) {
+    for (final between in ['a unit', 'nothing']) {
+      test(
+          'an installed switchback read under another name and copies of it '
+          'are one ($between installed between, wrapped: $wrapped)', () async {
+        Experiment other() =>
+            switchback(6, 'exp_other', 2, hour)..fullOnVariant = 1;
+        final context = await create([other()]);
+        h.clock.now = anchor + 10;
+        ExperimentVariables serve(Experiment experiment) =>
+            ExperimentVariables()
+              ..data = experiment
+              ..variables = ownVariables;
+        final Experiment copy = other();
+        final ExperimentVariables? kept = context.index_['exp_other'];
+        context.lookup = (_, __) => serve(copy);
+        context.getTreatment('exp_sb');
+        context.setData(dataOf([
+          if (between == 'a unit') asUnit(switchback(9, 'exp_other', 2, hour))
+        ]));
+        context.setData(dataOf([other()]));
+        final List<int> counts = [];
+        for (int i = 0; i < 9; ++i) {
+          final ExperimentVariables installed = context.index_['exp_other']!;
+          context.lookup = (_, __) => i % 3 == 0
+              ? (wrapped ? serve(installed.data) : installed)
+              : i % 3 == 1
+                  ? serve(copy)
+                  : kept;
+          context.getTreatment('exp_sb');
+          counts.add((await h.publishExposures(context)).length);
+        }
+        expect(counts, [1, 0, 0, 0, 0, 0, 0, 0, 0]);
+      });
+    }
+  }
+
+  test('an installed switchback and a copy of it read one cluster per period',
+      () async {
+    final context = await create([]);
+    h.clock.now = anchor + 10;
+    final Experiment copy = switchback(6, 'exp_other', 2, hour);
+    ExperimentVariables? serveCopy(_, __) => ExperimentVariables()
+      ..data = copy
+      ..variables = ownVariables;
+    context.lookup = serveCopy;
+    final int arm = context.getTreatment('exp_sb');
+    context.setData(dataOf([switchback(6, 'exp_other', 2, hour)]));
+    context.setAttribute(
+        clusterPath,
+        [for (int i = 0; i < 20; ++i) 'store-$i']
+            .firstWhere((key) => draw(key, 0, 2) != arm));
+    context.lookup = (_, __) => context.index_['exp_other'];
+    expect(context.getTreatment('exp_sb'), arm);
+    context.lookup = serveCopy;
+    expect(context.getTreatment('exp_sb'), arm);
+  });
+
+  test('a scheduled period is cached under name, U+001F and period', () async {
+    h.clock.now = anchor + hour + 10;
+    final context = await create([sb(2, hour)..fullOnVariant = 1]);
+    context.getTreatment('exp_sb');
+    expect(context.assignmentCache_.keys, ['exp_sb\u001f1']);
+  });
+
+  test('a period dropped after a replacement no longer counts as retained',
+      () async {
+    final context = await create([sb(2, hour)..fullOnVariant = 1]);
+    final ExperimentVariables? kept = context.index_['exp_sb'];
+    context.lookup = (_, __) => kept;
+    h.clock.now = anchor + 2 * hour + 10;
+    context.getTreatment('exp_sb');
+    context.setData(dataOf([sb(2, 2 * hour)]));
+    context.lookup = (_, __) => null;
+    context.getTreatment('exp_sb');
+    await h.publishExposures(context);
+    context.lookup = (_, __) => kept;
+    final List<int> counts = [];
+    for (final int period in [0, 3, 0, 3]) {
+      h.clock.now = anchor + period * hour + 10;
+      context.getTreatment('exp_sb');
+      counts.add((await h.publishExposures(context)).length);
+    }
+    expect(counts, [1, 1, 0, 0]);
+  });
+
+  test(
+      'a unit resolved while its name becomes a switchback\'s ends hidden '
+      'intervals on a plain Context', () async {
+    final matcher = _InstallingMatcher();
+    final context = await h.create(
+        dataOf([
+          asUnit(sb(2, hour))
+            ..id = 5
+            ..fullOnVariant = 1
+            ..audience = '{"filter":[{"value":true}]}'
+        ]),
+        subclass: (clock, config, data, provider, publisher, logger) =>
+            Context.create(
+                clock,
+                config,
+                Completer<ContextData>()..complete(data),
+                provider,
+                publisher,
+                DefaultVariableParser(),
+                matcher,
+                logger));
+    h.clock.now = anchor + 10;
+    final ContextData unitData = context.data_!;
+    matcher.onEvaluate = () => context.setData(dataOf([sb(2, hour)]));
+    final List<List<int>> ids = [];
+    Future<void> read() async {
+      context.getTreatment('exp_sb');
+      ids.add([for (final e in await h.publishExposures(context)) e.id]);
+    }
+
+    await read();
+    context.setData(unitData);
+    await read();
+    final Map<String, ExperimentVariables> index = context.index_;
+    for (int i = 0; i < 2; ++i) {
+      context.index_ = {};
+      await read();
+      context.index_ = index;
+      await read();
+    }
+    expect(ids, [
+      [5],
+      [],
+      [0],
+      [],
+      [0],
+      []
+    ]);
   });
 }
