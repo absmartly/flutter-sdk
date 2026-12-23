@@ -528,6 +528,21 @@ void main() {
     });
   }
 
+  test('an audience result that decides nothing is reported when first exposed',
+      () async {
+    final context = await create([threeArms()..fullOnVariant = 2]);
+    context.setAttribute('age', 10);
+    context.setCustomAssignment('exp_sb', 1);
+    context.peekTreatment('exp_sb');
+    await refresh(context, [
+      threeArms()
+        ..fullOnVariant = 2
+        ..audience = adults
+    ]);
+    expect(context.getTreatment('exp_sb'), 2);
+    expect(capture.exposures.single.audienceMismatch, isTrue);
+  });
+
   test('a strict audience that starts to fail before the unit is noticed',
       () async {
     final context = await create([threeArms()], units: {'other': 'o'});
