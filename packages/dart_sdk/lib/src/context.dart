@@ -230,16 +230,13 @@ class Context {
       if (assignment._switchback) {
         return resolvedWithoutUnit(assignment);
       }
-      // A custom assignment left out for want of this unit applies now: the
-      // decision no longer counts as made with it, so the next read makes it
-      // again. JS and 2.2 do too, Java does not.
-      if (assignment._isUnitMissing &&
-          assignment.unitType == unitType &&
-          assignment._customAssignment != assignment.variant) {
-        assignment._customAssignment = null;
+      // The unit may let an overruled custom assignment apply.
+      if (assignment.unitType == unitType) {
+        assignment._checkedInstall = -1;
       }
       return assignment.unitType == unitType &&
           !assignment.exposed &&
+          !assignment._exposureQueued &&
           (assignment._isRuleMissingUnit ||
               (assignment._holdoutAssignments?.contains(null) ?? false));
     });
@@ -399,7 +396,7 @@ class Context {
     if (!assignment.exposed) {
       assignment.exposed = true;
       // A switchback the Collector records nothing for publishes nothing.
-      if (assignment._switchbackSilent) {
+      if (assignment._switchbackSilent || assignment._exposureQueued) {
         return;
       }
       final Exposure exposure = Exposure(
@@ -1410,14 +1407,25 @@ class Context {
     }
 
     final _Assignment? cached = _assignmentCache[experimentName];
-    if (cached != null &&
+    final bool current = cached != null &&
         !cached._switchback &&
-        _isUnitAssignmentCurrent(cached, custom, override, experiment)) {
+        _isUnitAssignmentCurrent(cached, custom, override, experiment);
+    if (current &&
+        (custom == null ||
+            cached._checkedInstall == _installs ||
+            !_isCustomOverruled(cached, custom))) {
       return cached;
     }
     // cache miss or out-dated
     final _Assignment assignment =
         _resolveAssignment(experimentName, experiment, custom, override);
+    // The variant and whether the unit was assigned tell the same decision: a
+    // changed full-on variant or traffic split is not current.
+    if (current &&
+        assignment.variant == cached.variant &&
+        assignment.assigned == cached.assigned) {
+      assignment._exposureQueued = cached.exposed || cached._exposureQueued;
+    }
     // Resolving can run app code (an audience deserializer). If it installed
     // data and read this name again, the decision of that read stays.
     final _Assignment? newer = _assignmentCache[experimentName];
@@ -1502,6 +1510,7 @@ class Context {
     assignment.eligible = true;
     assignment._resolvedAt = now;
     assignment._customAssignment = custom;
+    assignment._checkedInstall = _installs;
 
     // Resolved for overrides too: the holdouts still publish their exposures.
     final List<ContextHoldout>? holdouts = experiment?._holdouts;
@@ -1612,8 +1621,6 @@ class Context {
               assignment.variant = 0;
             }
             assignment.assigned = true;
-          } else {
-            assignment._isUnitMissing = true;
           }
         } else {
           assignment.assigned = true;
@@ -1638,6 +1645,17 @@ class Context {
     assignment._attrsSeq = _attrsSeq;
     return assignment;
   }
+
+  // Whether the audience, full-on, traffic or a missing unit decided instead of
+  // [custom]. A refresh or the unit can change that, so the decision is then
+  // made again, once, and exposed again only when it differs. JS and 2.2 make
+  // and expose it again on every read; Java never does.
+  static bool _isCustomOverruled(
+          final _Assignment assignment, final int custom) =>
+      custom != assignment.variant &&
+      !assignment.overridden &&
+      !assignment._ruleOverride &&
+      !assignment._suppressed;
 
   // Validate a unit experiment's cached slot without comparing grids.
   @pragma('vm:prefer-inline')
@@ -1709,14 +1727,18 @@ class Context {
         now ??= _clock.millis();
       }
       final _Assignment assignment = _getAssignment(candidate.data.name, now);
+      final bool wins = assignment.assigned ||
+          assignment.overridden ||
+          assignment._ruleOverride;
       final List<_HoldoutAssignment?>? holdoutAssignments =
           assignment._holdoutAssignments;
-      if (!peek && holdoutAssignments != null) {
+      // An exposed winner fired its holdouts with its own exposure.
+      if (!peek &&
+          holdoutAssignments != null &&
+          !(wins && assignment.exposed)) {
         _triggerHoldoutExposures(assignment._holdouts!, holdoutAssignments);
       }
-      if (assignment.assigned ||
-          assignment.overridden ||
-          assignment._ruleOverride) {
+      if (wins) {
         return assignment;
       }
       if (assignment._suppressed) {
@@ -1872,6 +1894,7 @@ class Context {
     _index = index;
     _indexVariables = indexVariables;
     _data = data;
+    ++_installs;
 
     // Decisions of unit experiments are kept, also of removed ones, as in Java
     // and JS: dropping them would expose again an experiment that comes back.
@@ -1936,6 +1959,8 @@ class Context {
   final Map<String, Uint8List> _hashedUnits = {};
   final Map<String, VariantAssigner> _assigners = {};
   final Map<String, _Assignment> _assignmentCache = {};
+  // How many times data was installed.
+  int _installs = 0;
   // Per name, the slot of a switchback before its anchor or with an unservable
   // schedule. Kept apart from [_assignmentCache], whose bare names hold unit
   // decisions.
@@ -2258,13 +2283,15 @@ class _Assignment {
   List<_HoldoutAssignment?>? _holdoutAssignments;
   Map<String, dynamic> variables = {};
   bool exposed = false;
+  // An equal decision before this one was exposed: only its holdouts still are.
+  bool _exposureQueued = false;
   // Set on a switchback's slots only.
   _SwitchbackGrid? _grid;
   SwitchbackServing? _switchbackServing;
   bool _switchbackSilent = false;
   int? _customAssignment;
-  // Drawn without its unit, which a custom assignment needs to apply.
-  bool _isUnitMissing = false;
+  // The [Context._installs] at which this decision was last made or confirmed.
+  int _checkedInstall = -1;
   int _resolvedAt = 0;
   bool get _switchback => _grid != null;
   int _attrsSeq = 0;

@@ -7,6 +7,7 @@ import 'package:absmartly_dart/src/context_config.dart';
 import 'package:absmartly_dart/src/context_data_provider.dart';
 import 'package:absmartly_dart/src/default_audience_deserializer.dart';
 import 'package:absmartly_dart/src/default_variable_parser.dart';
+import 'package:absmartly_dart/src/internal/context_counters.dart';
 import 'package:absmartly_dart/src/json/context_data.dart';
 import 'package:absmartly_dart/src/json/context_holdout.dart';
 import 'package:absmartly_dart/src/json/experiment.dart';
@@ -32,6 +33,19 @@ class _Provider implements ContextDataProvider {
 }
 
 const String anyone = '{"filter":[{"value":true}]}';
+
+// A traffic seed that keeps the test's unit out of [of]'s split, or lets it in.
+Future<int> _trafficSeed(Future<Context> Function(List<Experiment>) create,
+    Experiment Function(int seed) of,
+    {required bool eligible}) async {
+  for (int seed = 1;; ++seed) {
+    final context = await create([of(seed)]);
+    context.setCustomAssignment('exp_sb', 1);
+    if ((context.peekTreatment('exp_sb') == 1) == eligible) {
+      return seed;
+    }
+  }
+}
 
 void main() {
   late MutableClock clock;
@@ -222,6 +236,289 @@ void main() {
       expect(ids(), custom == 0 ? [1] : [1, 1]);
     }
   });
+
+  // As in 2.2 and javascript-sdk; java-sdk keeps the decision made while the
+  // audience, full-on or traffic decided instead.
+  const String adults = '{"filter":[{"gte":[{"var":"age"},{"value":20}]}]}';
+  final Map<String, Experiment Function(Experiment)> blocks = {
+    'audience': (e) => e
+      ..audienceStrict = true
+      ..audience = adults,
+    'full-on': (e) => e..fullOnVariant = 2,
+    'traffic': (e) => e..trafficSplit = [1.0, 0.0],
+  };
+  final Map<String, Experiment Function(Experiment)> releases = {
+    'null': (e) => e..audience = null,
+    'empty': (e) => e..audience = '',
+    '{}': (e) => e..audience = '{}',
+    'not strict': (e) => e
+      ..audienceStrict = false
+      ..audience = adults,
+  };
+  Experiment threeArms() => asUnit(switchback(1, 'exp_sb', 3, hour));
+
+  void readOnce(Context context, String read, int variant) {
+    switch (read) {
+      case 'get':
+        expect(context.getTreatment('exp_sb'), variant);
+        break;
+      case 'peek':
+        expect(context.peekTreatment('exp_sb'), variant);
+        break;
+      default:
+        // An experiment a strict audience blocks does not serve its variables.
+        expect(context.getVariableValue('sb.arm', 0), variant);
+    }
+  }
+
+  for (final read in ['get', 'peek', 'variable']) {
+    for (final release in releases.entries) {
+      for (final attribute in [false, true]) {
+        test(
+            'a custom assignment applies once its strict audience is gone '
+            '(${release.key}, $read${attribute ? ', attribute' : ''})',
+            () async {
+          for (final int? custom in [1, 0, null]) {
+            capture.exposures.clear();
+            final context = await create([blocks['audience']!(threeArms())]);
+            context.setAttribute('age', 10);
+            if (custom != null) {
+              context.setCustomAssignment('exp_sb', custom);
+            }
+            expect(context.getTreatment('exp_sb'), 0);
+            readOnce(context, read, 0);
+            await refresh(context, [release.value(threeArms())]);
+            if (attribute) {
+              context.setAttribute('page', 'home');
+            }
+            if (custom == 1) {
+              for (int i = 0; i < 3; ++i) {
+                readOnce(context, read, 1);
+              }
+              expect(context.getTreatment('exp_sb'), 1);
+              expect(context.getVariableValue('sb.arm', 'none'), 1);
+              expect([
+                for (final e in capture.exposures) [e.variant, e.custom]
+              ], [
+                [0, false],
+                [1, true]
+              ]);
+            } else if (release.key != '{}' || !attribute) {
+              // Kept: nothing was left out that the refresh lets apply.
+              expect(context.getTreatment('exp_sb'), 0);
+              expect(ids(), [1]);
+            }
+          }
+        });
+      }
+    }
+  }
+
+  for (final block in blocks.entries) {
+    test(
+        'an overruled custom assignment is not exposed again while '
+        '${block.key} decides', () async {
+      final context = await create([block.value(threeArms())]);
+      context.setAttribute('age', 10);
+      context.setCustomAssignment('exp_sb', 1);
+      final int variant = context.getTreatment('exp_sb');
+      for (int i = 0; i < 3; ++i) {
+        await refresh(context, [block.value(threeArms())]);
+        context.setAttribute('page', i);
+        expect(context.getTreatment('exp_sb'), variant);
+        context.getVariableValue('sb.arm', 'none');
+      }
+      expect(ids(), [1]);
+      expect(capture.exposures.single.custom, isFalse);
+    });
+  }
+
+  test('an overruled custom assignment is checked once per refresh and unit',
+      () async {
+    final context =
+        await create([threeArms()..fullOnVariant = 2], units: {'other': 'o'});
+    context.setCustomAssignment('exp_sb', 1);
+    context.getTreatment('exp_sb');
+    int decisions() {
+      ContextCounters.reset();
+      for (int i = 0; i < 3; ++i) {
+        context.getTreatment('exp_sb');
+      }
+      return ContextCounters.slowAssignmentLookups;
+    }
+
+    expect(decisions(), 0);
+    await refresh(context, [threeArms()..fullOnVariant = 2]);
+    expect(decisions(), 1);
+    context.setUnit('another', 'a');
+    expect(decisions(), 0);
+    context.setUnit(unitType, uid);
+    expect(decisions(), 1);
+    expect(ids(), [1]);
+  });
+
+  test('checking an overruled custom assignment does not lose its exposure',
+      () async {
+    final context =
+        await create([threeArms()..fullOnVariant = 2], units: {'other': 'o'});
+    context.setCustomAssignment('exp_sb', 1);
+    context.getTreatment('exp_sb');
+    for (int i = 0; i < 2; ++i) {
+      await refresh(context, [threeArms()..fullOnVariant = 2]);
+      context.peekTreatment('exp_sb');
+    }
+    context.getTreatment('exp_sb');
+    expect(ids(), [1]);
+  });
+
+  test('a custom assignment applies when a new traffic seed admits the unit',
+      () async {
+    Experiment of(int seed) => threeArms()
+      ..trafficSplit = [0.5, 0.5]
+      ..trafficSeedHi = seed;
+    final int out = await _trafficSeed(create, of, eligible: false);
+    final int into = await _trafficSeed(create, of, eligible: true);
+    capture.exposures.clear();
+    final context = await create([of(out)]);
+    context.setCustomAssignment('exp_sb', 1);
+    expect(context.getTreatment('exp_sb'), 0);
+    await refresh(context, [of(into)]);
+    for (int i = 0; i < 2; ++i) {
+      expect(context.getTreatment('exp_sb'), 1);
+    }
+    expect([
+      for (final e in capture.exposures) [e.variant, e.eligible]
+    ], [
+      [0, false],
+      [1, true]
+    ]);
+  });
+
+  test('a traffic limit left by a removed strict audience is exposed',
+      () async {
+    final context =
+        await create([blocks['traffic']!(blocks['audience']!(threeArms()))]);
+    context.setAttribute('age', 10);
+    context.setCustomAssignment('exp_sb', 1);
+    context.getTreatment('exp_sb');
+    await refresh(context, [blocks['traffic']!(threeArms())]);
+    context.getTreatment('exp_sb');
+    context.getTreatment('exp_sb');
+    expect([
+      for (final e in capture.exposures) [e.variant, e.assigned, e.eligible]
+    ], [
+      [0, false, true],
+      [0, true, false]
+    ]);
+  });
+
+  for (final kind in ['overridden', 'held out']) {
+    test(
+        'a decision that is $kind keeps its variables with a custom assignment',
+        () async {
+      Future<void> install(Context context, String value) async {
+        provider.next = Completer<ContextData>()
+          ..complete(ContextData(experiments: [
+            asUnit(sb(2, hour))
+              ..holdoutIds = kind == 'held out' ? [11] : null
+              ..variants = [
+                for (final name in ['A', 'B'])
+                  ExperimentVariant(name: name, config: '{"sb.arm":"$value"}')
+              ]
+          ], holdouts: [
+            ContextHoldout(
+                id: 11,
+                name: 'holdout',
+                iteration: 1,
+                unitType: unitType,
+                seedHi: 1,
+                seedLo: 2,
+                split: const [1.0, 0.0])
+          ]));
+        await context.refresh();
+      }
+
+      final context = await create([]);
+      await install(context, 'old');
+      context.setCustomAssignment('exp_sb', 1);
+      if (kind == 'overridden') {
+        context.setOverride('exp_sb', 0);
+      }
+      expect(context.getVariableValue('sb.arm', 'none'), 'old');
+      await install(context, 'new');
+      expect(context.getVariableValue('sb.arm', 'none'), 'old');
+      expect(capture.exposures, hasLength(1));
+    });
+  }
+
+  test('an overruled custom assignment serves refreshed variables', () async {
+    Experiment of(String value) => asUnit(sb(2, hour))
+      ..fullOnVariant = 1
+      ..variants = [
+        for (final name in ['A', 'B'])
+          ExperimentVariant(name: name, config: '{"sb.arm":"$value"}')
+      ];
+    final context = await create([of('old')]);
+    context.setCustomAssignment('exp_sb', 0);
+    expect(context.getVariableValue('sb.arm', 'none'), 'old');
+    await refresh(context, [of('new')]);
+    expect(context.getVariableValue('sb.arm', 'none'), 'new');
+    expect(ids(), [1]);
+  });
+
+  test('a strict audience that starts to fail replaces a full-on decision',
+      () async {
+    final context = await create([threeArms()..fullOnVariant = 2]);
+    context.setAttribute('age', 10);
+    context.setCustomAssignment('exp_sb', 1);
+    expect(context.getTreatment('exp_sb'), 2);
+    await refresh(
+        context, [blocks['audience']!(threeArms()..fullOnVariant = 2)]);
+    for (int i = 0; i < 2; ++i) {
+      expect(context.getTreatment('exp_sb'), 0);
+    }
+    expect(
+        [for (final e in capture.exposures) e.audienceMismatch], [false, true]);
+  });
+
+  for (final held in [false, true]) {
+    test(
+        'a unit set after an overruled custom assignment exposes its holdout '
+        '(${held ? 'held out' : 'not held out'})', () async {
+      final context = await create([], units: {'other': 'o'});
+      provider.next = Completer<ContextData>()
+        ..complete(ContextData(experiments: [
+          threeArms()
+            ..fullOnVariant = 2
+            ..holdoutIds = [11]
+        ], holdouts: [
+          ContextHoldout(
+              id: 11,
+              name: 'holdout',
+              iteration: 1,
+              unitType: unitType,
+              seedHi: 1,
+              seedLo: 2,
+              split: held ? const [1.0, 0.0] : const [0.0, 1.0])
+        ]));
+      await context.refresh();
+      context.setCustomAssignment('exp_sb', 1);
+      expect(context.getTreatment('exp_sb'), 2);
+      await context.refresh();
+      context.peekTreatment('exp_sb');
+      context.setUnit(unitType, uid);
+      for (int i = 0; i < 3; ++i) {
+        expect(context.getTreatment('exp_sb'), held ? 0 : 2);
+        context.getVariableValue('sb.arm', 'none');
+      }
+      expect([
+        for (final e in capture.exposures) [e.id, e.variant]
+      ], [
+        [1, 2],
+        [11, held ? 0 : 1]
+      ]);
+    });
+  }
 
   test('a unit a custom assignment does not wait for changes nothing',
       () async {
@@ -573,7 +870,6 @@ void main() {
     expect(context.getVariableValue('k', null), 'old');
   });
 
-  // Reference behaviour: java-sdk 1.x and javascript-sdk expose [1, 1, 2] too.
   for (final kind in ['switchback', 'unit']) {
     test(
         'a strict audience a refresh clears is a match, as on a fresh read ($kind)',
@@ -624,6 +920,7 @@ void main() {
     expect(same({'b': 'y', 'a': 'x'}), isFalse);
   });
 
+  // Reference behaviour: java-sdk 1.x and javascript-sdk expose [1, 1, 2] too.
   test('a read whose nested read is followed by a replacement exposes both',
       () async {
     Experiment of(int id) =>
