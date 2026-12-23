@@ -451,6 +451,140 @@ void main() {
     });
   }
 
+  for (final read in ['peek', 'variable']) {
+    test(
+        'an overruled custom assignment keeps its exposure when its experiment '
+        'is removed after a $read', () async {
+      ContextData of(List<Experiment> experiments) =>
+          ContextData(experiments: experiments, holdouts: [
+            ContextHoldout(
+                id: 11,
+                name: 'holdout',
+                iteration: 1,
+                unitType: unitType,
+                seedHi: 1,
+                seedLo: 2,
+                split: const [0.0, 1.0])
+          ]);
+      final context = await create([]);
+      context.setAttribute('age', 10);
+      context.setCustomAssignment('exp_sb', 1);
+      for (final experiments in [
+        [
+          blocks['audience']!(threeArms())..holdoutIds = [11]
+        ],
+        <Experiment>[]
+      ]) {
+        provider.next = Completer<ContextData>()..complete(of(experiments));
+        await context.refresh();
+        if (experiments.isNotEmpty) {
+          readOnce(context, read, 0);
+        }
+      }
+      expect(context.getTreatment('exp_sb'), 0);
+      expect({
+        for (final e in capture.exposures)
+          e.id: [e.unit, e.variant, e.audienceMismatch]
+      }, {
+        1: [unitType, 0, true],
+        11: [unitType, 1, false]
+      });
+    });
+  }
+
+  test('an overruled custom assignment is exposed once when it comes and goes',
+      () async {
+    final context = await create([blocks['audience']!(threeArms())]);
+    context.setAttribute('age', 10);
+    context.setCustomAssignment('exp_sb', 1);
+    context.getTreatment('exp_sb');
+    for (int i = 0; i < 2; ++i) {
+      await refresh(context, []);
+      expect(context.getTreatment('exp_sb'), 0);
+      await refresh(context, [blocks['audience']!(threeArms())]);
+      expect(context.getTreatment('exp_sb'), 0);
+    }
+    expect(ids(), [1]);
+    await refresh(context, []);
+    await refresh(context, [threeArms()]);
+    expect(context.getTreatment('exp_sb'), 1);
+    expect(ids(), [1, 1]);
+  });
+
+  for (final block in ['full-on', 'traffic']) {
+    test('an audience result that $block overrules does not expose again',
+        () async {
+      Experiment of(String? audience) =>
+          blocks[block]!(threeArms())..audience = audience;
+      final context = await create([of(null)]);
+      context.setAttribute('age', 10);
+      context.setCustomAssignment('exp_sb', 1);
+      final int variant = context.getTreatment('exp_sb');
+      await refresh(context, [of(adults)]);
+      expect(context.getTreatment('exp_sb'), variant);
+      context.setAttribute('age', 30);
+      expect(context.getTreatment('exp_sb'), variant);
+      expect(ids(), [1]);
+    });
+  }
+
+  test('a strict audience that starts to fail before the unit is noticed',
+      () async {
+    final context = await create([threeArms()], units: {'other': 'o'});
+    context.setAttribute('age', 10);
+    context.setCustomAssignment('exp_sb', 1);
+    context.getTreatment('exp_sb');
+    await refresh(context, [blocks['audience']!(threeArms())]);
+    context.getTreatment('exp_sb');
+    context.setUnit(unitType, uid);
+    expect(context.getTreatment('exp_sb'), 0);
+    context.setAttribute('age', 30);
+    for (int i = 0; i < 2; ++i) {
+      expect(context.getTreatment('exp_sb'), 1);
+    }
+    expect([
+      for (final e in capture.exposures) [e.variant, e.audienceMismatch]
+    ], [
+      [0, false],
+      [0, true],
+      [1, false]
+    ]);
+  });
+
+  test('a warmed variable read scans holdouts only of losing candidates',
+      () async {
+    final context = await create([]);
+    provider.next = Completer<ContextData>()
+      ..complete(ContextData(experiments: [
+        for (final id in [1, 2])
+          asUnit(switchback(id, 'exp_$id', 2, hour))
+            ..holdoutIds = [10 + id]
+            ..audienceStrict = id == 1
+            ..audience = id == 1 ? '{"filter":[{"value":false}]}' : null
+      ], holdouts: [
+        for (final id in [11, 12])
+          ContextHoldout(
+              id: id,
+              name: 'holdout_$id',
+              iteration: 1,
+              unitType: unitType,
+              seedHi: 1,
+              seedLo: 2,
+              split: const [0.0, 1.0])
+      ]));
+    await context.refresh();
+    // The losing candidate is exposed too, by its own treatment read.
+    context.getTreatment('exp_1');
+    context.getVariableValue('sb.arm', 'none');
+    expect(ids(), unorderedEquals([1, 11, 2, 12]));
+    ContextCounters.reset();
+    for (int i = 0; i < 3; ++i) {
+      context.getVariableValue('sb.arm', 'none');
+    }
+    expect(ContextCounters.holdoutExposureScans, 3);
+    expect(ids(), hasLength(4));
+  });
+
   test('an overruled custom assignment serves refreshed variables', () async {
     Experiment of(String value) => asUnit(sb(2, hour))
       ..fullOnVariant = 1

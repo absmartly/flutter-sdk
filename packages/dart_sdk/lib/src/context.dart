@@ -331,6 +331,7 @@ class Context {
   // and iteration, in holdout id order.
   void _triggerHoldoutExposures(final List<ContextHoldout> holdouts,
       final List<_HoldoutAssignment?> holdoutAssignments) {
+    ContextCounters.holdoutExposureScans++;
     for (int i = 0; i < holdoutAssignments.length; i++) {
       final _HoldoutAssignment? holdoutAssignment = holdoutAssignments[i];
       if (holdoutAssignment == null || holdoutAssignment.exposed) {
@@ -1412,6 +1413,7 @@ class Context {
         _isUnitAssignmentCurrent(cached, custom, override, experiment);
     if (current &&
         (custom == null ||
+            experiment == null ||
             cached._checkedInstall == _installs ||
             !_isCustomOverruled(cached, custom))) {
       return cached;
@@ -1420,11 +1422,18 @@ class Context {
     final _Assignment assignment =
         _resolveAssignment(experimentName, experiment, custom, override);
     // The variant and whether the unit was assigned tell the same decision: a
-    // changed full-on variant or traffic split is not current.
+    // changed full-on variant or traffic split is not current. So does the
+    // audience result when it is strict; otherwise it decides nothing, and the
+    // one that was exposed is kept.
     if (current &&
         assignment.variant == cached.variant &&
-        assignment.assigned == cached.assigned) {
+        assignment.assigned == cached.assigned &&
+        (assignment.audienceMismatch == cached.audienceMismatch ||
+            !experiment!.data.audienceStrict)) {
       assignment._exposureQueued = cached.exposed || cached._exposureQueued;
+      if (assignment._exposureQueued) {
+        assignment.audienceMismatch = cached.audienceMismatch;
+      }
     }
     // Resolving can run app code (an audience deserializer). If it installed
     // data and read this name again, the decision of that read stays.

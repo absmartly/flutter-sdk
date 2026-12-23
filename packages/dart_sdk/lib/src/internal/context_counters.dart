@@ -19,6 +19,8 @@ class ContextCounters {
 
   static int holdoutSetComparisons = 0;
 
+  static int holdoutExposureScans = 0;
+
   static int switchbackPeriodLookups = 0;
 
   static int switchbackServingResolutions = 0;
@@ -42,6 +44,7 @@ class ContextCounters {
     variableCandidateLookups = 0;
     assignmentLookups = 0;
     holdoutSetComparisons = 0;
+    holdoutExposureScans = 0;
     switchbackPeriodLookups = 0;
     switchbackServingResolutions = 0;
     slowAssignmentLookups = 0;
