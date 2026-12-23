@@ -343,7 +343,8 @@ void main() {
           asUnit(sb(2, hour))
             ..id = 9
             ..name = 'exp_unit'
-            ..fullOnVariant = 1
+            ..audienceStrict = true
+            ..audience = '{"filter":[{"value":false}]}'
             ..holdoutIds = [11]
             ..variants = [
               ExperimentVariant(name: 'A', config: '{"k":"unit"}'),

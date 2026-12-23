@@ -13,8 +13,6 @@ class ContextCounters {
 
   static int coveredAssignmentResolutions = 0;
 
-  static int holdoutKeyLookups = 0;
-
   static int variableCandidateLookups = 0;
 
   static int assignmentLookups = 0;
@@ -41,7 +39,6 @@ class ContextCounters {
     ruleKeyComparisons = 0;
     holdoutAssignmentLookups = 0;
     coveredAssignmentResolutions = 0;
-    holdoutKeyLookups = 0;
     variableCandidateLookups = 0;
     assignmentLookups = 0;
     holdoutSetComparisons = 0;

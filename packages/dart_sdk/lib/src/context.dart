@@ -444,17 +444,14 @@ class Context {
   dynamic getVariableValue(final String key, final dynamic defaultValue) {
     _checkReady(true);
 
-    if (_isHoldoutKey(key)) {
-      return _resolveVariableValue(key, defaultValue, false);
-    }
-    final _Assignment? assignment = _getVariableAssignment(key);
+    final _Assignment? assignment = _getVariableAssignment(key, false);
     if (assignment != null) {
       final Map<String, dynamic> variables = assignment.variables;
       // Queue exposure when assignment exists, regardless of whether key is in variables
       // This matches JavaScript SDK behavior - exposure is logged even when user
       // is not in traffic (eligible=false) to record that the variable was accessed
       if (!assignment.exposed) {
-        _queueExposure(assignment);
+        _triggerExposures(assignment);
       }
       if (variables.containsKey(key)) {
         return variables[key];
@@ -466,10 +463,7 @@ class Context {
   dynamic peekVariableValue(final String key, final dynamic defaultValue) {
     _checkReady(true);
 
-    if (_isHoldoutKey(key)) {
-      return _resolveVariableValue(key, defaultValue, true);
-    }
-    final _Assignment? assignment = _getVariableAssignment(key);
+    final _Assignment? assignment = _getVariableAssignment(key, true);
     if (assignment != null) {
       if (assignment.variables.containsKey(key)) {
         return assignment.variables[key];
@@ -1710,75 +1704,42 @@ class Context {
             _audienceMatches(entry, assignment));
   }
 
-  // Every candidate of [key] is read at one clock reading, taken only when one
+  // The experiment that decides [key] (java-sdk getVariableAssignment). The
+  // candidates define the key in any variant, in experiment id order. The first
+  // one the unit is in (assigned, overridden or rule-won) wins whether or not
+  // its variant defines the key; otherwise the first held-out one does. Falling
+  // through to a later experiment by variant would bias the winner. Only the
+  // winner is exposed, by the caller, but unless peeking every candidate checked
+  // fires its holdouts. All are read at one clock reading, taken only when one
   // is a switchback.
-  _Assignment? _getVariableAssignment(final String key) {
+  _Assignment? _getVariableAssignment(final String key, final bool peek) {
+    _Assignment? heldOut;
     int? now;
     for (final _ExperimentVariables candidate in _variableCandidates(key)) {
       if (candidate._switchback) {
         now ??= _clock.millis();
       }
       final _Assignment assignment = _getAssignment(candidate.data.name, now);
+      final List<_HoldoutAssignment?>? holdoutAssignments =
+          assignment._holdoutAssignments;
+      if (!peek && holdoutAssignments != null) {
+        _triggerHoldoutExposures(assignment._holdouts!, holdoutAssignments);
+      }
       if (assignment.assigned ||
           assignment.overridden ||
           assignment._ruleOverride) {
         return assignment;
       }
+      if (assignment._suppressed) {
+        heldOut ??= assignment;
+      }
     }
-    return null;
+    return heldOut;
   }
 
   List<_ExperimentVariables> _variableCandidates(final String key) {
     ContextCounters.variableCandidateLookups++;
     return _indexVariables[key] ?? const [];
-  }
-
-  bool _isHoldoutKey(final String key) {
-    if (!_hasHoldoutKeys) {
-      return false;
-    }
-    ContextCounters.holdoutKeyLookups++;
-    return _holdoutKeys.contains(key);
-  }
-
-  // JS context.ts _resolveVariableValue, for keys in [_holdoutKeys]. A
-  // candidate whose variant resolved no variables (out of range, or removed
-  // by data installed during this read) is skipped. Unless peeking, every
-  // other one is exposed. Only a candidate defining the key wins, and the
-  // first held-out candidate (not overridden or rule-won) is the fallback even
-  // when it lacks the key.
-  dynamic _resolveVariableValue(
-      final String key, final dynamic defaultValue, final bool peek) {
-    Map<String, dynamic>? suppressedFallback;
-    int? now;
-    for (final _ExperimentVariables candidate in _variableCandidates(key)) {
-      if (candidate._switchback) {
-        now ??= _clock.millis();
-      }
-      final _Assignment assignment = _getAssignment(candidate.data.name, now);
-      if (!assignment._hasVariables) {
-        continue;
-      }
-      final Map<String, dynamic> variables = assignment.variables;
-      if (!peek && !assignment.exposed) {
-        _triggerExposures(assignment);
-      }
-      if (variables.containsKey(key) &&
-          (assignment.assigned ||
-              assignment.overridden ||
-              assignment._ruleOverride)) {
-        return variables[key];
-      }
-      if (assignment._suppressed &&
-          !assignment.overridden &&
-          !assignment._ruleOverride) {
-        suppressedFallback ??= variables;
-      }
-    }
-    if (suppressedFallback != null && suppressedFallback.containsKey(key)) {
-      return suppressedFallback[key];
-    }
-    return defaultValue;
   }
 
   // The hash is computed once per unit type and kept: every assignment and
@@ -1840,7 +1801,6 @@ class Context {
   void _setData(final ContextData data) {
     final Map<String, _ExperimentVariables> index = {};
     final Map<String, List<_ExperimentVariables>> indexVariables = {};
-    final Set<String> holdoutKeys = {};
 
     // JS context.ts _init.
     final Map<int, ContextHoldout> holdoutsById = {};
@@ -1878,9 +1838,6 @@ class Context {
               this, experiment.name, variant.name, variant.config!);
 
           variables?.forEach((key, value) {
-            if (experimentVariables._holdouts != null) {
-              holdoutKeys.add(key);
-            }
             List<_ExperimentVariables>? keyExperimentVariables =
                 indexVariables[key];
             if (keyExperimentVariables == null) {
@@ -1925,8 +1882,6 @@ class Context {
 
     _index = index;
     _indexVariables = indexVariables;
-    _holdoutKeys = holdoutKeys;
-    _hasHoldoutKeys = holdoutKeys.isNotEmpty;
     _data = data;
 
     for (final String name in _switchbackEpochs.keys.toList()) {
@@ -1972,8 +1927,6 @@ class Context {
   void _setDataFailed(exception) {
     _index = {};
     _indexVariables = {};
-    _holdoutKeys = {};
-    _hasHoldoutKeys = false;
     _data = ContextData();
     _failed = true;
     _failedErrors[this] = exception;
@@ -2005,8 +1958,6 @@ class Context {
   ContextData? _data;
   Map<String, _ExperimentVariables> _index = {};
   Map<String, List<_ExperimentVariables>> _indexVariables = {};
-  Set<String> _holdoutKeys = {};
-  bool _hasHoldoutKeys = false;
 
   final Map<String, Uint8List> _hashedUnits = {};
   final Map<String, VariantAssigner> _assigners = {};
