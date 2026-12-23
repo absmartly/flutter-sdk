@@ -111,7 +111,6 @@ jobs:
         run: flutter test
         working-directory: packages/flutter_sdk
 
-      # Rehearses the publish_flutter job.
       # absmartly_dart <version> is not on pub.dev yet: its archive is put in
       # the pub cache and resolved from there as the hosted package. The cache
       # is separate because the default one is saved for later runs, and the

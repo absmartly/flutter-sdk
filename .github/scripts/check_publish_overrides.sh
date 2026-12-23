@@ -10,7 +10,6 @@ set -euo pipefail
 
 workflow="$1"
 
-# The publish_flutter job, from its key to the next job key, without comments.
 job=$(awk '/^  [A-Za-z0-9_-]+:/ { inside = ($1 == "publish_flutter:") } inside' "$workflow" | sed 's/#.*//')
 if [ -z "$job" ]; then
   echo "::error::$workflow has no publish_flutter job"
