@@ -1301,6 +1301,8 @@ void main() {
       config.setUnit('n', 125.75);
       config.setUnit('n', '125.75');
       expect(config.getUnitValue('n'), equals('125.75'));
+      config.setUnit('n', 125.75);
+      expect(config.getUnitValue('n'), equals(125.75));
       config.setUnit('m', 8);
       expect(config.getUnitValue('m'), equals(8));
       config.getUnits().remove('m');
