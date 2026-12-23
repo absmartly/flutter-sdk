@@ -34,6 +34,12 @@ class _ForeignContext implements Context {
     units[unitType] = '$uid';
   }
 
+  @override
+  String? getUnit(String unitType) => units[unitType];
+
+  @override
+  Map<String, String> getUnits() => units;
+
   ContextData data = ContextData();
 
   @override
@@ -82,5 +88,19 @@ void main() {
     expect(context.units, {'user_id': 'u1', 'store_id': '7'});
     expect(context.calls,
         ['isClosed', 'isClosing', 'setUnit', 'setUnit', 'close']);
+    expect(context.readyError(), isNull);
+  });
+
+  test('unit values are those a foreign Context reports', () {
+    final context = _ForeignContext()
+      ..units.addAll({'user_id': 'u1', 'store_id': '7'});
+    expect(context.getUnitValue('user_id'), 'u1');
+    expect(context.getUnitValue('store_id'), '7');
+    expect(context.getUnitValue('other'), isNull);
+    expect(context.getUnitValues(), {'user_id': 'u1', 'store_id': '7'});
+
+    // A copy, as for a context the SDK made.
+    context.getUnitValues()['user_id'] = 'changed';
+    expect(context.getUnitValue('user_id'), 'u1');
   });
 }

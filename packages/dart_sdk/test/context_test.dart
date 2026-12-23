@@ -1323,6 +1323,38 @@ void main() {
       expect(config.getUnitValue('u'), equals(125.75));
     });
 
+    test('getUnitValuesReturnsACopy', () async {
+      final Context context = createReadyContext();
+      await context.waitUntilReady();
+      context.setUnit('store_id', 7);
+      context.getUnitValues()['store_id'] = 8;
+      expect(context.getUnitValue('store_id'), equals(7));
+    });
+
+    test('aCustomFieldThatCannotBeReadIsReportedToTheEventLogger', () async {
+      final context = createReadyContextWithData(ContextData(experiments: [
+        Experiment.fromMap(data.experiments.first.toMap())
+          ..customFieldValues = [
+            CustomFieldValue(name: 'broken', value: '{', type: 'json'),
+            CustomFieldValue(name: 'future', value: 'x', type: 'new-type'),
+          ]
+      ]));
+      await context.waitUntilReady();
+      final String name = context.getExperiments().single;
+      clearInteractions(eventLogger);
+
+      expect(context.getCustomFieldValue(name, 'broken'), isNull);
+      expect(context.getCustomFieldValue(name, 'future'), isNull);
+      expect(
+          verify(eventLogger.handleEvent(context, EventType.error, captureAny))
+              .captured,
+          [
+            isA<FormatException>(),
+            isA<Exception>().having((e) => '$e', 'message',
+                contains("Unknown custom field type 'new-type'"))
+          ]);
+    });
+
     test('malformedCustomFieldEntriesDoNotFailCreationOrRefresh', () async {
       List<int> payloadWith(dynamic entry, String country) {
         final payload = data.toMap();
