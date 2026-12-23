@@ -98,7 +98,7 @@ jobs:
         run: flutter test
         working-directory: packages/flutter_sdk
 
-      # Rehearses the publish_flutter job, so keep its steps the same.
+      # Rehearses the publish_flutter job.
       # absmartly_dart <version> is not on pub.dev yet: its archive is put in
       # the pub cache and resolved from there as the hosted package. The cache
       # is separate because the default one is saved for later runs, and the
@@ -111,7 +111,7 @@ jobs:
           export PUB_CACHE="$RUNNER_TEMP/rehearsal-pub-cache"
           flutter pub get
           dart pub cache preload "$archive"
-          echo 'dependency_overrides: {}' > pubspec_overrides.yaml
+          ../../.github/scripts/clear_pubspec_overrides.sh
           flutter pub get --offline
           flutter pub publish --dry-run
         working-directory: packages/flutter_sdk
@@ -214,8 +214,7 @@ jobs:
       # development; empty it so the package resolves against pub.dev.
       - name: Clear local overrides
         if: steps.published.outputs.exists != 'true'
-        run: |
-          echo 'dependency_overrides: {}' > pubspec_overrides.yaml
+        run: ../../.github/scripts/clear_pubspec_overrides.sh
         working-directory: packages/flutter_sdk
 
       - name: Install dependencies
