@@ -230,6 +230,14 @@ class Context {
       if (assignment._switchback) {
         return resolvedWithoutUnit(assignment);
       }
+      // A custom assignment left out for want of this unit applies now: the
+      // decision no longer counts as made with it, so the next read makes it
+      // again. JS and 2.2 do too, Java does not.
+      if (assignment._isUnitMissing &&
+          assignment.unitType == unitType &&
+          assignment._customAssignment != assignment.variant) {
+        assignment._customAssignment = null;
+      }
       return assignment.unitType == unitType &&
           !assignment.exposed &&
           (assignment._isRuleMissingUnit ||
@@ -1631,16 +1639,6 @@ class Context {
     return assignment;
   }
 
-  // Whether a decision made without its unit left out a custom assignment that
-  // applies now that the unit is set. JS and 2.2 make it again too; Java does
-  // not. Without a custom assignment the decision stays.
-  bool _isCustomUnitSet(final _Assignment assignment, final int? custom,
-          final Experiment experiment) =>
-      assignment._isUnitMissing &&
-      custom != null &&
-      custom != assignment.variant &&
-      _units[experiment.unitType] != null;
-
   // Validate a unit experiment's cached slot without comparing grids.
   @pragma('vm:prefer-inline')
   bool _isUnitAssignmentCurrent(final _Assignment assignment, final int? custom,
@@ -1654,8 +1652,7 @@ class Context {
     } else if (experiment == null) {
       return !assignment.assigned && !assignment._ruleOverride;
     } else if (assignment._ruleOverride ||
-        (custom == assignment._customAssignment &&
-            !_isCustomUnitSet(assignment, custom, experiment.data))) {
+        custom == assignment._customAssignment) {
       return _unitMatches(experiment.data, assignment) &&
           _audienceMatches(experiment, assignment) &&
           (identical(experiment._holdouts, assignment._holdoutsSeen) ||

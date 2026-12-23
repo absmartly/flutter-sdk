@@ -223,6 +223,26 @@ void main() {
     }
   });
 
+  test('a unit a custom assignment does not wait for changes nothing',
+      () async {
+    final waiting = await create([asUnit(sb(2, hour))], units: {'other': 'o'});
+    waiting.setCustomAssignment('exp_sb', 1);
+    waiting.getTreatment('exp_sb');
+    waiting.setUnit('another', 'a');
+    expect(waiting.getTreatment('exp_sb'), 0);
+    expect(ids(), [1]);
+
+    // Full-on decided this one, with or without the unit.
+    capture.exposures.clear();
+    final decided = await create([asUnit(sb(2, hour))..fullOnVariant = 1],
+        units: {'other': 'o'});
+    decided.setCustomAssignment('exp_sb', 0);
+    decided.getTreatment('exp_sb');
+    decided.setUnit(unitType, uid);
+    expect(decided.getTreatment('exp_sb'), 1);
+    expect(ids(), [1]);
+  });
+
   test('without a custom assignment a read before its unit keeps control',
       () async {
     final experiment = asUnit(sb(2, hour))..split = [0.0, 1.0];
