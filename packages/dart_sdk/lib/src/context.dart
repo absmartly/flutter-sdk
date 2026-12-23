@@ -1385,9 +1385,9 @@ class Context {
       if (hasAudience) {
         final Result? match = _audienceMatcher.evaluate(
             experiment.audience!, _getAttributesMap());
-        // An indeterminate (null) result keeps the cached flag.
-        final bool newAudienceMismatch =
-            match != null ? !match.get() : assignment.audienceMismatch;
+        // An indeterminate (null) result counts as a match, as on a fresh
+        // read (Java and JS audienceMatches).
+        final bool newAudienceMismatch = match != null && !match.get();
         if (newAudienceMismatch != assignment.audienceMismatch) {
           return false;
         }

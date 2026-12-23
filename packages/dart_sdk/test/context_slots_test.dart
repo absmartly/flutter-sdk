@@ -382,6 +382,56 @@ void main() {
   });
 
   // Reference behaviour: java-sdk 1.x and javascript-sdk expose [1, 1, 2] too.
+  for (final kind in ['switchback', 'unit']) {
+    test(
+        'a strict audience a refresh clears is a match, as on a fresh read ($kind)',
+        () async {
+      Experiment of(String audience) {
+        final experiment = sb(2, hour)
+          ..fullOnVariant = 1
+          ..audienceStrict = true
+          ..audience = audience;
+        return kind == 'unit' ? asUnit(experiment) : experiment;
+      }
+
+      final context = await create(
+          [of('{"filter":[{"gte":[{"var":"age"},{"value":20}]}]}')]);
+      context.setAttribute('age', 10);
+      expect(context.getTreatment('exp_sb'), 0);
+      pendingRefresh(context, [of('{}')])();
+      context.setAttribute('page', 'home');
+      expect(context.getTreatment('exp_sb'), 1);
+      expect([for (final e in capture.exposures) e.audienceMismatch],
+          [true, false]);
+    });
+  }
+
+  test(
+      'an override without an eligible cluster is exposed under the first unit',
+      () async {
+    final context = await create([
+      sb(2, hour)
+        ..switchbackClusters = {'user_id': 'missing', unitType: clusterPath}
+        ..switchbackClusterValues = ['elsewhere']
+    ], units: {
+      'user_id': 'u1',
+      unitType: uid
+    });
+    context.setOverride('exp_sb', 1);
+    expect(context.getTreatment('exp_sb'), 1);
+    expect(capture.exposures.single.unit, 'user_id');
+  });
+
+  test('cluster maps are equal only with the same units, paths and order', () {
+    const map = {'a': 'x', 'b': 'y'};
+    bool same(Map<String, String?> other) =>
+        Experiment.switchbackClustersEqual(map, other);
+    expect(same({'a': 'x', 'b': 'y'}), isTrue);
+    expect(same({'a': 'x', 'c': 'y'}), isFalse);
+    expect(same({'a': 'x', 'b': 'z'}), isFalse);
+    expect(same({'b': 'y', 'a': 'x'}), isFalse);
+  });
+
   test('a read whose nested read is followed by a replacement exposes both',
       () async {
     Experiment of(int id) =>

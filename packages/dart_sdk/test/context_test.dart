@@ -3864,7 +3864,7 @@ void main() {
       expect(context.getPendingCount(), equals(2));
     });
 
-    test('indeterminateAudienceKeepsCachedMismatchAssignment', () async {
+    test('indeterminateAudienceReplacesCachedMismatchAssignment', () async {
       final context = createReadyContextWithData(audienceData);
       await context.waitUntilReady();
       context.setAttribute('age', 10);
@@ -3881,11 +3881,12 @@ void main() {
       when(dataProvider.getContextData()).thenAnswer((_) => refreshing);
       await context.refresh();
 
-      // The audience now evaluates to null: JS keeps the cached flag rather
-      // than treating it as a change, so no second exposure is queued.
+      // The audience now evaluates to null, which counts as a match, as on a
+      // fresh read (Java and JS), so the mismatch is replaced and exposed.
       context.setAttribute('other', 1);
       context.getTreatment('exp_test_ab');
-      expect(context.getPendingCount(), equals(1));
+      expect(context.getPendingCount(), equals(2));
+      expect(ContextProbe(context).exposures.last.audienceMismatch, isFalse);
     });
   });
 }
