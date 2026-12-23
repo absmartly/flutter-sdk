@@ -82,20 +82,73 @@ void main() {
   Experiment linked(int id, String name) => switchback(id, name, 2, hour)
     ..switchbackClusters = {'user_id': 'user_store', unitType: clusterPath};
 
-  test("a refresh that changes only a switchback's variables serves them",
+  // As in java-sdk and javascript-sdk, for a switchback and a unit experiment.
+  for (final kind in ['switchback', 'unit']) {
+    test('a decision keeps its variables until it is made again ($kind)',
+        () async {
+      Experiment of(String value) {
+        final experiment = sb(2, hour)
+          ..fullOnVariant = 1
+          ..variants = [
+            for (final name in ['A', 'B', 'C'])
+              ExperimentVariant(name: name, config: '{"sb.arm":"$value$name"}')
+          ];
+        return kind == 'unit' ? asUnit(experiment) : experiment;
+      }
+
+      final context = await create([of('old')]);
+      String read() => context.getVariableValue('sb.arm', 'none') as String;
+      expect(read(), 'oldB');
+      await refresh(context, [of('new')]);
+      expect(context.peekVariableValue('sb.arm', 'none'), 'oldB');
+      expect(read(), 'oldB');
+      expect(ids(), [1]);
+
+      clock.now += hour;
+      expect(read(), kind == 'unit' ? 'oldB' : 'newB');
+      await refresh(context, [of('newer')..fullOnVariant = 2]);
+      expect(read(), 'newerC');
+      await refresh(context, [of('newest')..fullOnVariant = 2]);
+      expect(read(), 'newerC');
+      await refresh(context, [
+        of('last')
+          ..fullOnVariant = 2
+          ..iteration = 2
+      ]);
+      expect(read(), 'lastC');
+      expect(ids(), List.filled(kind == 'unit' ? 3 : 4, 1));
+    });
+  }
+
+  // Java: a custom assignment is compared with the one the decision was made
+  // with, not with its variant, which something else may have decided.
+  test('a custom assignment that does not decide the variant exposes once',
       () async {
-    final context = await create([sb(2, hour)..fullOnVariant = 1]);
-    expect(context.getVariableValue('sb.arm', 'none'), 1);
-    await refresh(context, [
-      sb(2, hour)
-        ..fullOnVariant = 1
-        ..variants = [
-          ExperimentVariant(name: 'A', config: null),
-          ExperimentVariant(name: 'B', config: '{"sb.arm":"new"}')
-        ]
-    ]);
-    expect(context.getVariableValue('sb.arm', 'none'), 'new');
-    expect(ids(), [1]);
+    final Map<String, Experiment Function(Experiment)> deciders = {
+      'full-on': (e) => e..fullOnVariant = 1,
+      'traffic': (e) => e..trafficSplit = [1.0, 0.0],
+      'audience': (e) => e
+        ..audienceStrict = true
+        ..audience = '{"filter":[{"value":false}]}',
+    };
+    for (final decide in deciders.values) {
+      capture.exposures.clear();
+      final context = await create([decide(asUnit(sb(2, hour)))]);
+      final int variant = context.peekTreatment('exp_sb');
+      context.setCustomAssignment('exp_sb', 1 - variant);
+      for (int i = 0; i < 3; ++i) {
+        expect(context.getTreatment('exp_sb'), variant);
+      }
+      expect(ids(), [1]);
+    }
+  });
+
+  test('setting a custom assignment makes the decision again', () async {
+    final context = await create([asUnit(sb(2, hour))]);
+    final int variant = context.getTreatment('exp_sb');
+    context.setCustomAssignment('exp_sb', variant);
+    expect(context.getTreatment('exp_sb'), variant);
+    expect([for (final e in capture.exposures) e.custom], [false, true]);
   });
 
   test('a unit set before the anchor resolves the slot again', () async {
@@ -108,14 +161,25 @@ void main() {
     expect(ids(), [1]);
   });
 
-  test('a unit experiment removed and restored between reads is exposed again',
+  test('a unit experiment changed and restored between reads exposes once',
       () async {
     final context = await create([asUnit(sb(2, hour))]);
     context.getTreatment('exp_sb');
+    for (final changed in [
+      <Experiment>[],
+      [asUnit(sb(2, hour))..fullOnVariant = 1],
+      [asUnit(sb(2, hour))..iteration = 2]
+    ]) {
+      await refresh(context, changed);
+      await refresh(context, [asUnit(sb(2, hour))]);
+      context.getTreatment('exp_sb');
+      expect(ids(), [1]);
+    }
     await refresh(context, []);
+    context.getTreatment('exp_sb');
     await refresh(context, [asUnit(sb(2, hour))]);
     context.getTreatment('exp_sb');
-    expect(ids(), [1, 1]);
+    expect(ids(), [1, 0, 1]);
   });
 
   test('events queued during a failed publish follow it', () async {
@@ -324,16 +388,16 @@ void main() {
 
     test('keeps the variables of its treatment', () {
       final treatment = exposedTreatmentWithVariables(context, 'exp_sb');
-      expect(nested, 'new');
+      expect(nested, 'old');
       expect(treatment.key, 1);
       expect(treatment.value, {'sb.arm': 'old'});
-      expect(context.getVariableValue('sb.arm', null), 'new');
+      expect(context.getVariableValue('sb.arm', null), 'old');
     });
 
     test('keeps its variable', () {
       expect(context.getVariableValue('sb.arm', null), 'old');
-      expect(nested, 'new');
-      expect(context.getVariableValue('sb.arm', null), 'new');
+      expect(nested, 'old');
+      expect(context.getVariableValue('sb.arm', null), 'old');
     });
   });
 
@@ -379,7 +443,7 @@ void main() {
       }
     };
     expect(context.getVariableValue('k', null), 'old');
-    expect(context.getVariableValue('k', null), 'new');
+    expect(context.getVariableValue('k', null), 'old');
   });
 
   // Reference behaviour: java-sdk 1.x and javascript-sdk expose [1, 1, 2] too.

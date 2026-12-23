@@ -291,18 +291,17 @@ class Context {
     return assignment.variant;
   }
 
-  // The variables are taken before the exposure logger runs: it may refresh and
-  // read the same slot, which then carries the new ones.
+  // The variant and variables of one decision: a refresh by the exposure logger
+  // does not change it.
   MapEntry<int, Map<String, dynamic>> _exposedTreatment(
       final String experimentName) {
     _checkReady(true);
 
     final _Assignment assignment = _getAssignment(experimentName, null);
-    final Map<String, dynamic> variables = assignment.variables;
     if (!assignment.exposed) {
       _triggerExposures(assignment);
     }
-    return MapEntry(assignment.variant, variables);
+    return MapEntry(assignment.variant, assignment.variables);
   }
 
   void _triggerExposures(final _Assignment assignment) {
@@ -890,11 +889,6 @@ class Context {
             .equals(experiment.trafficSplit, assignment.trafficSplit);
   }
 
-  // Whether a cached decision of a unit experiment still belongs to [entry].
-  bool _experimentMatches(
-          final _ExperimentVariables entry, final _Assignment assignment) =>
-      !entry._switchback && _unitMatches(entry.data, assignment);
-
   // Whether the Collector's Registry can serve this switchback's schedule: a
   // start that is set, hour aligned and in [0, 10000-01-01) (it is used as
   // served, never rounded), a period > 0 and at least two arms. An unservable
@@ -1044,6 +1038,8 @@ class Context {
         _assignmentCache.remove(_switchbackCacheKey(experimentName, period));
       }
       _unscheduledSlots.remove(experimentName);
+      // A unit decision from before the switchback does not outlive it.
+      _assignmentCache.remove(experimentName);
     }
   }
 
@@ -1099,7 +1095,6 @@ class Context {
     final Experiment data = entry.data;
     assignment._grid = entry._grid;
     assignment._ruleKey = entry._ruleKey;
-    assignment._customAssignment = custom;
     assignment.id = data.id;
     assignment.iteration = data.iteration;
     assignment.trafficSplit = data.trafficSplit;
@@ -1444,7 +1439,7 @@ class Context {
     final _Assignment? cached = slots[cacheKey];
     if (cached != null &&
         _isSwitchbackAssignmentCurrent(cached, custom, override, experiment)) {
-      return _servedAt(cached, experiment, now);
+      return cached.._resolvedAt = now;
     }
     // Within one period slot the serving unit and cluster key are read once:
     // a slot replaced in the same epoch, e.g. after setAttribute changed the
@@ -1473,7 +1468,7 @@ class Context {
         return assignment;
       }
       if (current) {
-        return _servedAt(newer, experiment, now);
+        return newer.._resolvedAt = now;
       }
       if (newer.exposed) {
         return assignment;
@@ -1482,20 +1477,6 @@ class Context {
     slots[cacheKey] = assignment;
     _retainSwitchbackPeriod(experimentName, experiment, periodIndex);
     return assignment;
-  }
-
-  // A cached switchback slot as read at [now]: it carries the variables of the
-  // definition installed now, which a refresh may change without changing the
-  // switchback's identity. A unit slot keeps its variables.
-  static _Assignment _servedAt(final _Assignment slot,
-      final _ExperimentVariables experiment, final int now) {
-    if (slot._hasVariables) {
-      final List<Map<String, dynamic>?> variables = experiment.variables;
-      slot.variables = slot.variant < variables.length
-          ? variables[slot.variant] ?? const {}
-          : const {};
-    }
-    return slot.._resolvedAt = now;
   }
 
   _Assignment _resolveAssignment(
@@ -1512,6 +1493,7 @@ class Context {
     assignment.name = experimentName;
     assignment.eligible = true;
     assignment._resolvedAt = now;
+    assignment._customAssignment = custom;
 
     // Resolved for overrides too: the holdouts still publish their exposures.
     final List<ContextHoldout>? holdouts = experiment?._holdouts;
@@ -1641,7 +1623,6 @@ class Context {
         assignment.variant >= 0 &&
         (assignment.variant < experiment.variables.length)) {
       assignment.variables = experiment.variables[assignment.variant] ?? {};
-      assignment._hasVariables = true;
     }
 
     assignment._attrsSeq = _attrsSeq;
@@ -1660,10 +1641,8 @@ class Context {
               _holdoutSetMatches(experiment, assignment));
     } else if (experiment == null) {
       return !assignment.assigned && !assignment._ruleOverride;
-    } else if ((custom == null) ||
-        assignment._ruleOverride ||
-        assignment._suppressed ||
-        custom == assignment.variant) {
+    } else if (assignment._ruleOverride ||
+        custom == assignment._customAssignment) {
       return _unitMatches(experiment.data, assignment) &&
           _audienceMatches(experiment, assignment) &&
           (identical(experiment._holdouts, assignment._holdoutsSeen) ||
@@ -1890,24 +1869,6 @@ class Context {
         _dropSwitchbackEpoch(name);
       }
     }
-
-    _assignmentCache.removeWhere((experimentName, assignment) {
-      if (assignment._switchback) {
-        return false;
-      }
-      final _ExperimentVariables? experiment = index[experimentName];
-      if (assignment.overridden) {
-        // What was read while nothing was installed does not outlive a
-        // switchback of that name.
-        return assignment.unitType == null &&
-            experiment != null &&
-            experiment._switchback;
-      }
-      if (experiment == null) {
-        return assignment.assigned || assignment._ruleOverride;
-      }
-      return !_experimentMatches(experiment, assignment);
-    });
 
     _setRefreshTimer();
   }
@@ -2283,7 +2244,6 @@ class _Assignment {
   List<int>? _holdoutIdentity;
   List<_HoldoutAssignment?>? _holdoutAssignments;
   Map<String, dynamic> variables = {};
-  bool _hasVariables = false;
   bool exposed = false;
   // Set on a switchback's slots only.
   _SwitchbackGrid? _grid;

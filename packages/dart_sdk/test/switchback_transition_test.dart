@@ -68,12 +68,14 @@ class Installed {
   }
 }
 
-// A decision is exposed once while its definition stays installed:
+// A decision is compared with the installed definition when it is read, not
+// when a refresh installs one, as in java-sdk and javascript-sdk:
 // - a switchback exposes once per slot, and a changed one starts afresh;
-// - a unit decision is exposed again when its definition changed, unless
-//   overridden: an override outlives a change;
+// - a unit decision is exposed again when its definition differs from the one
+//   it was made with, unless overridden: an override outlives a change;
 // - with nothing installed, the overridden decision of a unit serves the name,
-//   and anything else is one control exposure, until a switchback is installed.
+//   and anything else is one control exposure;
+// - a unit decision does not outlive a switchback of that name that was read.
 class Model {
   Model(this.installed, {required this.overridden});
 
@@ -85,12 +87,10 @@ class Model {
   int? read(Step step) {
     final Installed next = installed.after(step.install);
     if (next.changes != installed.changes) {
-      exposed.clear();
-      if (overridden
-          ? unit == 0 && next.kind == Kind.switchback
-          : unit != 0 || next.kind != Kind.absent) {
+      if (exposed.isNotEmpty) {
         unit = null;
       }
+      exposed.clear();
     }
     installed = next;
     if (next.kind == Kind.switchback) {
