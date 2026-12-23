@@ -1604,6 +1604,8 @@ class Context {
               assignment.variant = 0;
             }
             assignment.assigned = true;
+          } else {
+            assignment._isUnitMissing = true;
           }
         } else {
           assignment.assigned = true;
@@ -1629,6 +1631,16 @@ class Context {
     return assignment;
   }
 
+  // Whether a decision made without its unit left out a custom assignment that
+  // applies now that the unit is set. JS and 2.2 make it again too; Java does
+  // not. Without a custom assignment the decision stays.
+  bool _isCustomUnitSet(final _Assignment assignment, final int? custom,
+          final Experiment experiment) =>
+      assignment._isUnitMissing &&
+      custom != null &&
+      custom != assignment.variant &&
+      _units[experiment.unitType] != null;
+
   // Validate a unit experiment's cached slot without comparing grids.
   @pragma('vm:prefer-inline')
   bool _isUnitAssignmentCurrent(final _Assignment assignment, final int? custom,
@@ -1642,7 +1654,8 @@ class Context {
     } else if (experiment == null) {
       return !assignment.assigned && !assignment._ruleOverride;
     } else if (assignment._ruleOverride ||
-        custom == assignment._customAssignment) {
+        (custom == assignment._customAssignment &&
+            !_isCustomUnitSet(assignment, custom, experiment.data))) {
       return _unitMatches(experiment.data, assignment) &&
           _audienceMatches(experiment, assignment) &&
           (identical(experiment._holdouts, assignment._holdoutsSeen) ||
@@ -1863,6 +1876,9 @@ class Context {
     _indexVariables = indexVariables;
     _data = data;
 
+    // Decisions of unit experiments are kept, also of removed ones, as in Java
+    // and JS: dropping them would expose again an experiment that comes back.
+    // That is one per experiment name read in the context's life.
     for (final String name in _switchbackEpochs.keys.toList()) {
       if (_switchbackEpochs[name]!.generation !=
           index[name]?._switchbackGeneration) {
@@ -2250,6 +2266,8 @@ class _Assignment {
   SwitchbackServing? _switchbackServing;
   bool _switchbackSilent = false;
   int? _customAssignment;
+  // Drawn without its unit, which a custom assignment needs to apply.
+  bool _isUnitMissing = false;
   int _resolvedAt = 0;
   bool get _switchback => _grid != null;
   int _attrsSeq = 0;

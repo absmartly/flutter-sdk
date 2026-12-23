@@ -151,6 +151,101 @@ void main() {
     expect([for (final e in capture.exposures) e.custom], [false, true]);
   });
 
+  // As in 2.2 and javascript-sdk; java-sdk keeps the decision made without the
+  // unit.
+  for (final read in ['get', 'peek', 'variable']) {
+    for (final covered in [false, true]) {
+      test(
+          'a custom assignment applies once its unit is set '
+          '($read before${covered ? ', holdout' : ''})', () async {
+        final experiment = asUnit(sb(2, hour));
+        final context = await create([], units: {'other': 'o'});
+        provider.next = Completer<ContextData>()
+          ..complete(ContextData(experiments: [
+            experiment..holdoutIds = covered ? [11] : null
+          ], holdouts: [
+            ContextHoldout(
+                id: 11,
+                name: 'holdout',
+                iteration: 1,
+                unitType: unitType,
+                seedHi: 1,
+                seedLo: 2,
+                split: const [0.0, 1.0])
+          ]));
+        await context.refresh();
+        context.setCustomAssignment('exp_sb', 1);
+        switch (read) {
+          case 'get':
+            expect(context.getTreatment('exp_sb'), 0);
+            break;
+          case 'peek':
+            expect(context.peekTreatment('exp_sb'), 0);
+            break;
+          default:
+            expect(context.getVariableValue('sb.arm', 'none'), 'none');
+        }
+        context.setUnit(unitType, uid);
+        for (int i = 0; i < 3; ++i) {
+          expect(context.getTreatment('exp_sb'), 1);
+          expect(context.getVariableValue('sb.arm', 'none'), 1);
+        }
+        expect(
+            [
+              for (final e in capture.exposures) [e.id, e.variant, e.custom]
+            ],
+            unorderedEquals([
+              if (read == 'get') [1, 0, false],
+              [1, 1, true],
+              if (covered) [11, 1, false]
+            ]));
+      });
+    }
+  }
+
+  test('a custom assignment waiting for its unit exposes one control',
+      () async {
+    for (final custom in [0, 1]) {
+      capture.exposures.clear();
+      final context =
+          await create([asUnit(sb(2, hour))], units: {'other': 'o'});
+      context.setCustomAssignment('exp_sb', custom);
+      for (int i = 0; i < 3; ++i) {
+        expect(context.getTreatment('exp_sb'), 0);
+      }
+      expect(ids(), [1]);
+      context.setUnit(unitType, uid);
+      for (int i = 0; i < 3; ++i) {
+        expect(context.getTreatment('exp_sb'), custom);
+      }
+      // Control was already served and exposed, so nothing is decided again.
+      expect(ids(), custom == 0 ? [1] : [1, 1]);
+    }
+  });
+
+  test('without a custom assignment a read before its unit keeps control',
+      () async {
+    final experiment = asUnit(sb(2, hour))..split = [0.0, 1.0];
+    final context = await create([experiment], units: {'other': 'o'});
+    expect(context.getTreatment('exp_sb'), 0);
+    context.setUnit(unitType, uid);
+    expect(context.getTreatment('exp_sb'), 0);
+    expect(ids(), [1]);
+  });
+
+  test('a custom assignment its unit is not in traffic for exposes once more',
+      () async {
+    final experiment = asUnit(sb(2, hour))..trafficSplit = [1.0, 0.0];
+    final context = await create([experiment], units: {'other': 'o'});
+    context.setCustomAssignment('exp_sb', 1);
+    context.getTreatment('exp_sb');
+    context.setUnit(unitType, uid);
+    for (int i = 0; i < 3; ++i) {
+      expect(context.getTreatment('exp_sb'), 0);
+    }
+    expect([for (final e in capture.exposures) e.eligible], [true, false]);
+  });
+
   test('a unit set before the anchor resolves the slot again', () async {
     clock.now = anchor - 1;
     final context =
@@ -297,6 +392,18 @@ void main() {
     context.getTreatment('exp_sb');
     context.getTreatment('exp_sb');
     expect(ids(), [1]);
+  });
+
+  test('a slot a nested read made is exposed at the instant of the outer read',
+      () async {
+    final context = await create([sb(2, hour)..audience = anyone]);
+    final int instant = clock.now;
+    hooked.hooks.add(() {
+      clock.now += 5;
+      context.peekTreatment('exp_sb');
+    });
+    context.getTreatment('exp_sb');
+    expect(capture.exposures.single.exposedAt, instant);
   });
 
   test('an exposed nested read is not replaced', () async {
