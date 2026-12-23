@@ -14,8 +14,8 @@ name: Publish to pub.dev
 # automated publishing can only be enabled once the package exists.
 # Before the first manual upload, check out the exact intended tag SHA and
 # run the validate job's version checks, tests and publish dry-runs for BOTH
-# packages there. The Flutter dry-run uses the sibling path dependency as in
-# validate; after core is available, repeat it against hosted resolution.
+# packages there. After core is available, repeat the Flutter dry-run against
+# pub.dev.
 # These checks must precede the manual upload: a later tag workflow cannot
 # gate it, and pub.dev versions are immutable.
 # An uploader must publish absmartly_dart's first version by hand
@@ -89,9 +89,7 @@ jobs:
 
       # Preflight absmartly_sdk before anything is published: pub.dev versions
       # are immutable, so a Flutter failure after absmartly_dart is uploaded
-      # would leave a half-published release. absmartly_dart <version> is not on
-      # pub.dev yet, so it resolves from the sibling path here; the publish job
-      # repeats the dry-run against pub.dev.
+      # would leave a half-published release. The tests use the sibling path.
       - name: Install dependencies (flutter_sdk)
         run: flutter pub get
         working-directory: packages/flutter_sdk
@@ -100,8 +98,22 @@ jobs:
         run: flutter test
         working-directory: packages/flutter_sdk
 
-      - name: Dry-run publish (flutter_sdk)
-        run: flutter pub publish --dry-run
+      # Rehearses the publish_flutter job, so keep its steps the same.
+      # absmartly_dart <version> is not on pub.dev yet: its archive is put in
+      # the pub cache and resolved from there as the hosted package. The cache
+      # is separate because the default one is saved for later runs, and the
+      # archive is built before switching to it: on a re-run, pub would record
+      # the published version there and reject the archive's different hash.
+      - name: Dry-run publish against the packaged absmartly_dart (flutter_sdk)
+        run: |
+          archive="$RUNNER_TEMP/absmartly_dart.tar.gz"
+          (cd ../dart_sdk && dart pub publish --to-archive="$archive")
+          export PUB_CACHE="$RUNNER_TEMP/rehearsal-pub-cache"
+          flutter pub get
+          dart pub cache preload "$archive"
+          echo 'dependency_overrides: {}' > pubspec_overrides.yaml
+          flutter pub get --offline
+          flutter pub publish --dry-run
         working-directory: packages/flutter_sdk
 
   publish_dart:
