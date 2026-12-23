@@ -591,10 +591,12 @@ class Context {
   /// Called synchronously inside [ContextPublisher.publish], it does not wait
   /// for the publish that called it: it sends what is queued once, completes
   /// when that has been delivered, and fails if it fails. Another close()
-  /// called there meanwhile sends nothing and shares the result. The context
-  /// closes only after that publish, so success does not mean [isClosed]. That
-  /// future may be ignored without raising an unhandled error; a caller that
-  /// awaits it still sees the failure.
+  /// called there meanwhile sends nothing and shares the result, except one
+  /// called while that batch is being handed to the publisher: it completes at
+  /// once, whether or not the batch is delivered. The context closes only after
+  /// that publish, so success does not mean [isClosed]. That future may be
+  /// ignored without raising an unhandled error; a caller that awaits it still
+  /// sees the failure.
   Future<void> close() {
     if (_closed) {
       return Future.value();

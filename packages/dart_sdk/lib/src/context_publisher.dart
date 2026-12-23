@@ -11,6 +11,8 @@ abstract class ContextPublisher {
   /// returned completer never finishes.
   ///
   /// A `context.close()` made here sends what is queued once. Its future fails
-  /// if that fails, and may be ignored without raising an unhandled error.
+  /// if that fails, and may be ignored without raising an unhandled error. One
+  /// made while that batch is being handed over completes at once, whether or
+  /// not the batch is delivered.
   Completer<void> publish(Context context, PublishEvent event);
 }
