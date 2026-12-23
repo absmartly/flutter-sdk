@@ -14,8 +14,8 @@ name: Publish to pub.dev
 # automated publishing can only be enabled once the package exists.
 # Before the first manual upload, check out the exact intended tag SHA and
 # run the validate job's version checks, tests and publish dry-runs for BOTH
-# packages there. The Flutter dry-run uses the sibling path dependency as in
-# validate; after core is available, repeat it against hosted resolution.
+# packages there. After core is available, repeat the Flutter dry-run against
+# pub.dev.
 # These checks must precede the manual upload: a later tag workflow cannot
 # gate it, and pub.dev versions are immutable.
 # An uploader must publish absmartly_dart's first version by hand
@@ -71,6 +71,19 @@ jobs:
           done
           echo "version=$tag" >> "$GITHUB_OUTPUT"
 
+      # publish_flutter must clear the overrides only with the script the
+      # rehearsal below runs. The second check shows the guard catches the
+      # 2.2.0 deletion typed into that job.
+      - name: Check publish_flutter clears overrides with the shared script
+        run: |
+          .github/scripts/check_publish_overrides.sh .github/workflows/publish.yml
+          sed 's|run: ../../.github/scripts/clear_pubspec_overrides.sh|run: rm -f pubspec_overrides.yaml|' \
+            .github/workflows/publish.yml > "$RUNNER_TEMP/inline-rm.yml"
+          if .github/scripts/check_publish_overrides.sh "$RUNNER_TEMP/inline-rm.yml" > /dev/null; then
+            echo "::error::check_publish_overrides.sh did not catch an inline rm -f"
+            exit 1
+          fi
+
       - name: Install dependencies (dart_sdk)
         run: dart pub get
         working-directory: packages/dart_sdk
@@ -89,9 +102,7 @@ jobs:
 
       # Preflight absmartly_sdk before anything is published: pub.dev versions
       # are immutable, so a Flutter failure after absmartly_dart is uploaded
-      # would leave a half-published release. absmartly_dart <version> is not on
-      # pub.dev yet, so it resolves from the sibling path here; the publish job
-      # repeats the dry-run against pub.dev.
+      # would leave a half-published release. The tests use the sibling path.
       - name: Install dependencies (flutter_sdk)
         run: flutter pub get
         working-directory: packages/flutter_sdk
@@ -100,8 +111,21 @@ jobs:
         run: flutter test
         working-directory: packages/flutter_sdk
 
-      - name: Dry-run publish (flutter_sdk)
-        run: flutter pub publish --dry-run
+      # absmartly_dart <version> is not on pub.dev yet: its archive is put in
+      # the pub cache and resolved from there as the hosted package. The cache
+      # is separate because the default one is saved for later runs, and the
+      # archive is built before switching to it: on a re-run, pub would record
+      # the published version there and reject the archive's different hash.
+      - name: Dry-run publish against the packaged absmartly_dart (flutter_sdk)
+        run: |
+          archive="$RUNNER_TEMP/absmartly_dart.tar.gz"
+          (cd ../dart_sdk && dart pub publish --to-archive="$archive")
+          export PUB_CACHE="$RUNNER_TEMP/rehearsal-pub-cache"
+          flutter pub get
+          dart pub cache preload "$archive"
+          ../../.github/scripts/clear_pubspec_overrides.sh
+          flutter pub get --offline
+          flutter pub publish --dry-run
         working-directory: packages/flutter_sdk
 
   publish_dart:
@@ -199,10 +223,10 @@ jobs:
           echo "exists=$exists" >> "$GITHUB_OUTPUT"
 
       # pubspec_overrides.yaml points absmartly_dart at the local path for
-      # development; drop it so the package resolves against pub.dev.
-      - name: Remove local overrides
+      # development; empty it so the package resolves against pub.dev.
+      - name: Clear local overrides
         if: steps.published.outputs.exists != 'true'
-        run: rm -f pubspec_overrides.yaml
+        run: ../../.github/scripts/clear_pubspec_overrides.sh
         working-directory: packages/flutter_sdk
 
       - name: Install dependencies

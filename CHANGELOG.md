@@ -1,4 +1,4 @@
-## 3.0.0 (unreleased)
+## 3.0.0
 
 Applies to `absmartly_dart` and `absmartly_sdk`. The public API is now that of the Java and JavaScript SDKs: members with no counterpart in either are removed (see Breaking, and the [migration guide](https://github.com/absmartly/flutter-sdk/blob/main/MIGRATING.md) for each one and its replacement). Code that uses only documented APIs keeps compiling.
 
