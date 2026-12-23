@@ -15,51 +15,50 @@ import 'client.dart';
 import 'json/context_data.dart';
 
 class ABSmartly {
-  ABSmartly(ABSmartlyConfig config) {
-    contextDataProvider_ = config.getContextDataProvider();
-    contextEventHandler_ = config.getContextEventHandler();
-    contextEventLogger_ = config.getContextEventLogger();
-    variableParser_ = config.getVariableParser();
-    audienceDeserializer_ = config.getAudienceDeserializer();
-    client_ = config.getClient();
-  }
+  ABSmartly(ABSmartlyConfig config)
+      : _contextDataProvider = config.getContextDataProvider(),
+        _contextEventHandler = config.getContextEventHandler(),
+        _contextEventLogger = config.getContextEventLogger(),
+        _variableParser = config.getVariableParser(),
+        _audienceDeserializer = config.getAudienceDeserializer(),
+        _client = config.getClient();
 
   Context createContext(ContextConfig config) {
-    return Context.create(
+    return createClientContext(
         Clock.systemUTC(),
         config,
-        contextDataProvider_!.getContextData(),
-        contextDataProvider_!,
-        contextEventHandler_!,
-        variableParser_!,
-        AudienceMatcher(audienceDeserializer_!),
-        contextEventLogger_,
-        application: client_?.getApplication(),
-        environment: client_?.getEnvironment());
+        _contextDataProvider.getContextData(),
+        _contextDataProvider,
+        _contextEventHandler,
+        _variableParser,
+        AudienceMatcher(_audienceDeserializer),
+        _contextEventLogger,
+        application: _client.getApplication(),
+        environment: _client.getEnvironment());
   }
 
   Context createContextWith(ContextConfig config, ContextData data) {
-    return Context.create(
+    return createClientContext(
         Clock.systemUTC(),
         config,
         Completer<ContextData>()..complete(data),
-        contextDataProvider_!,
-        contextEventHandler_!,
-        variableParser_!,
-        AudienceMatcher(audienceDeserializer_!),
-        contextEventLogger_,
-        application: client_?.getApplication(),
-        environment: client_?.getEnvironment());
+        _contextDataProvider,
+        _contextEventHandler,
+        _variableParser,
+        AudienceMatcher(_audienceDeserializer),
+        _contextEventLogger,
+        application: _client.getApplication(),
+        environment: _client.getEnvironment());
   }
 
   Future<ContextData> getContextData() {
-    return contextDataProvider_!.getContextData().future;
+    return _contextDataProvider.getContextData().future;
   }
 
-  Client? client_;
-  late ContextDataProvider? contextDataProvider_;
-  late ContextPublisher? contextEventHandler_;
-  late ContextEventLogger? contextEventLogger_;
-  late VariableParser? variableParser_;
-  late AudienceDeserializer? audienceDeserializer_;
+  final Client _client;
+  final ContextDataProvider _contextDataProvider;
+  final ContextPublisher _contextEventHandler;
+  final ContextEventLogger? _contextEventLogger;
+  final VariableParser _variableParser;
+  final AudienceDeserializer _audienceDeserializer;
 }

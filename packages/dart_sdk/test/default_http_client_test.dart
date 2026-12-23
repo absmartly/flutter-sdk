@@ -1,4 +1,6 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:absmartly_dart/src/default_http_client.dart';
 import 'package:absmartly_dart/src/default_http_client_config.dart';
@@ -9,6 +11,19 @@ import 'package:mockito/mockito.dart';
 
 import 'default_http_client_test.mocks.dart';
 
+// The dart:io client the SDK configures.
+class _IoClient implements HttpClient {
+  @override
+  int? maxConnectionsPerHost;
+  @override
+  Duration? connectionTimeout;
+  @override
+  Duration idleTimeout = Duration.zero;
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => throw UnimplementedError();
+}
+
 @GenerateNiceMocks([MockSpec<http.Client>()])
 void main() {
   group('DefaultHTTPClient', () {
@@ -17,10 +32,8 @@ void main() {
 
     setUp(() {
       mockHttpClient = MockClient();
-      client = DefaultHTTPClient.create(
-        DefaultHTTPClientConfig(),
-        httpClient: mockHttpClient,
-      );
+      client =
+          defaultHTTPClientForTest(DefaultHTTPClientConfig(), mockHttpClient);
     });
 
     test('GET request returns successful response', () async {
@@ -239,10 +252,8 @@ void main() {
 
     test('stops retrying after max retries', () async {
       final config = DefaultHTTPClientConfig()..setMaxRetries(3);
-      final clientWithRetries = DefaultHTTPClient.create(
-        config,
-        httpClient: mockHttpClient,
-      );
+      final clientWithRetries =
+          defaultHTTPClientForTest(config, mockHttpClient);
 
       when(mockHttpClient.get(
         any,
@@ -283,12 +294,45 @@ void main() {
       verify(mockHttpClient.get(any, headers: anyNamed('headers'))).called(2);
     });
 
+    test('connects with the configured timeout and keep-alive', () {
+      final io = _IoClient();
+      HttpOverrides.runZoned(
+          () => DefaultHTTPClient.create(DefaultHTTPClientConfig()
+              .setConnectTimeout(1234)
+              .setConnectionKeepAlive(5678)),
+          createHttpClient: (_) => io);
+      expect(io.connectionTimeout, const Duration(milliseconds: 1234));
+      expect(io.idleTimeout, const Duration(milliseconds: 5678));
+    });
+
+    test('waits for the configured interval between retries', () async {
+      Future<List<int>> delays(int retryInterval) async {
+        final retrying = defaultHTTPClientForTest(
+            DefaultHTTPClientConfig()
+                .setMaxRetries(2)
+                .setRetryInterval(retryInterval),
+            mockHttpClient);
+        when(mockHttpClient.get(any, headers: anyNamed('headers')))
+            .thenAnswer((_) async => http.Response('Bad Gateway', 502));
+        final List<int> waited = [];
+        await runZoned(
+            () => retrying.get('https://example.com/api/posts', null, null),
+            zoneSpecification: ZoneSpecification(
+                createTimer: (self, parent, zone, duration, callback) {
+          waited.add(duration.inMilliseconds);
+          return parent.createTimer(zone, Duration.zero, callback);
+        }));
+        return waited;
+      }
+
+      expect(await delays(205), [105]);
+      expect(await delays(2005), [1005]);
+    });
+
     test('throws after max retries on connection error', () async {
       final config = DefaultHTTPClientConfig()..setMaxRetries(2);
-      final clientWithRetries = DefaultHTTPClient.create(
-        config,
-        httpClient: mockHttpClient,
-      );
+      final clientWithRetries =
+          defaultHTTPClientForTest(config, mockHttpClient);
 
       when(mockHttpClient.get(
         any,

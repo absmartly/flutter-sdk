@@ -1,11 +1,8 @@
 import 'dart:async';
-import 'dart:collection';
 import 'dart:convert';
-import 'dart:typed_data';
 
+import 'package:absmartly_dart/src/internal/context_counters.dart';
 import 'package:absmartly_dart/src/internal/hashing/hashing.dart';
-import 'package:absmartly_dart/src/internal/variant_assigner.dart';
-import 'package:absmartly_dart/src/internal/unit_values.dart';
 import 'package:absmartly_dart/src/audience_matcher.dart';
 import 'package:absmartly_dart/src/context.dart';
 import 'package:absmartly_dart/src/context_config.dart';
@@ -269,26 +266,6 @@ void main() {
       verify(eventLogger.handleEvent(context, EventType.ready, data)).called(1);
     });
 
-    test('readyCarriesTheFetchedDataWhenSetDataInstallsOther', () async {
-      final installed = ContextData();
-      final context = _InstallingContext(
-          installed,
-          clock,
-          ContextConfig.create()..setUnits(units),
-          dataFuture,
-          dataProvider,
-          eventHandler,
-          variableParser,
-          audienceMatcher,
-          eventLogger);
-      dataFuture.complete(data);
-      await context.waitUntilReady();
-
-      expect(context.getData(), same(installed));
-      verify(eventLogger.handleEvent(context, EventType.ready, data)).called(1);
-      verifyNever(eventLogger.handleEvent(context, EventType.ready, installed));
-    });
-
     test('callsEventLoggerWithCompletedFuture', () async {
       final Context context = createReadyContext();
       await context.waitUntilReady();
@@ -445,127 +422,6 @@ void main() {
       expect(context.isFailed(), isFalse);
       expect(context.getData(), same(data));
     });
-
-    test('ignoredEarlyRefreshDoesNotSuppressInitialSuccess', () async {
-      final context = _IgnoringDataContext(
-          refreshData,
-          clock,
-          ContextConfig.create()..setUnits(units),
-          dataFuture,
-          dataProvider,
-          eventHandler,
-          variableParser,
-          audienceMatcher,
-          eventLogger);
-      final ready = context.waitUntilReady();
-      var readyCompleted = false;
-      ready.then((_) => readyCompleted = true);
-      when(dataProvider.getContextData()).thenAnswer((_) => refreshDataFuture);
-
-      final refreshing = context.refresh();
-      refreshDataFuture.complete(refreshData);
-      await refreshing;
-      expect(context.isReady(), isFalse);
-      expect(context.isFailed(), isFalse);
-      expect(readyCompleted, isFalse);
-      verifyNever(eventLogger.handleEvent(context, EventType.ready, any));
-      verifyNever(eventLogger.handleEvent(context, EventType.error, any));
-
-      dataFuture.complete(data);
-      expect(await ready, same(context));
-      expect(context.isReady(), isTrue);
-      expect(context.isFailed(), isFalse);
-      expect(context.readyError(), isNull);
-      expect(context.getData(), same(data));
-      expect(context.peekTreatment('exp_test_ab'), equals(1));
-      verifyInOrder([
-        eventLogger.handleEvent(context, EventType.refresh, refreshData),
-        eventLogger.handleEvent(context, EventType.ready, data),
-      ]);
-      verifyNever(eventLogger.handleEvent(context, EventType.error, any));
-      verifyNoMoreInteractions(eventLogger);
-    });
-
-    test('ignoredEarlyRefreshDoesNotSuppressInitialFailure', () async {
-      final context = _IgnoringDataContext(
-          refreshData,
-          clock,
-          ContextConfig.create()..setUnits(units),
-          dataFuture,
-          dataProvider,
-          eventHandler,
-          variableParser,
-          audienceMatcher,
-          eventLogger);
-      final ready = context.waitUntilReady();
-      var readyCompleted = false;
-      ready.then((_) => readyCompleted = true);
-      final error = Exception('initial load failed');
-      when(dataProvider.getContextData()).thenAnswer((_) => refreshDataFuture);
-
-      final refreshing = context.refresh();
-      refreshDataFuture.complete(refreshData);
-      await refreshing;
-      expect(context.isReady(), isFalse);
-      expect(context.isFailed(), isFalse);
-      expect(readyCompleted, isFalse);
-      verifyNever(eventLogger.handleEvent(context, EventType.ready, any));
-      verifyNever(eventLogger.handleEvent(context, EventType.error, any));
-
-      dataFuture.completeError(error);
-      expect(await ready, same(context));
-      expect(context.isReady(), isTrue);
-      expect(context.isFailed(), isTrue);
-      expect(context.readyError(), same(error));
-      expect(context.getExperiments(), isEmpty);
-      expect(context.peekTreatment('exp_test_ab'), equals(0));
-      verifyInOrder([
-        eventLogger.handleEvent(context, EventType.refresh, refreshData),
-        eventLogger.handleEvent(context, EventType.error, error),
-      ]);
-      verifyNever(eventLogger.handleEvent(context, EventType.ready, any));
-      verifyNoMoreInteractions(eventLogger);
-    });
-
-    for (final initialFails in [false, true]) {
-      test(
-          'anIgnoredRefreshDoesNotUndoAnEarlierInstalledRefresh'
-          '${initialFails ? 'OnInitialFailure' : 'OnInitialSuccess'}',
-          () async {
-        final ignored = ContextData(experiments: []);
-        final context = _IgnoringDataContext(
-            ignored,
-            clock,
-            ContextConfig.create()..setUnits(units),
-            dataFuture,
-            dataProvider,
-            eventHandler,
-            variableParser,
-            audienceMatcher,
-            eventLogger);
-        final ready = context.waitUntilReady();
-        final installedRefresh = Completer<ContextData>()
-          ..complete(refreshData);
-        final ignoredRefresh = Completer<ContextData>()..complete(ignored);
-
-        when(dataProvider.getContextData()).thenAnswer((_) => installedRefresh);
-        await context.refresh();
-        expect(context.getData(), same(refreshData));
-
-        when(dataProvider.getContextData()).thenAnswer((_) => ignoredRefresh);
-        await context.refresh();
-        expect(context.getData(), same(refreshData));
-
-        if (initialFails) {
-          dataFuture.completeError(Exception('initial load failed'));
-        } else {
-          dataFuture.complete(data);
-        }
-        expect(await ready, same(context));
-        expect(context.isFailed(), isFalse);
-        expect(context.getData(), same(refreshData));
-      });
-    }
 
     test('initialFailureAfterOverlappingRefreshKeepsRefresh', () async {
       final context = createContextWithDefaultConfig(dataFuture);
@@ -1394,6 +1250,9 @@ void main() {
       expect(context.getUnitValue('int_id'), isA<int>());
       expect(context.getUnitValue('int_id'), equals(125));
       expect(context.getUnitValue('float_id'), equals(125.75));
+      // As set, not the rounded form that is hashed.
+      expect(context.getUnit('float_id'), equals('125.75'));
+      expect(context.getUnits()['float_id'], equals('125.75'));
       expect(context.getUnit('text_id'), equals('007'));
       expect(context.getUnitValue('text_id'), equals('007'));
       expect(context.getUnits()['int_id'], equals('125'));
@@ -1426,7 +1285,7 @@ void main() {
       expect(
           config.getUnitValues(), equals({'user_id': 42, 'session_id': 'abc'}));
 
-      config.units_['user_id'] = '43';
+      config.getUnits()['user_id'] = '43';
       expect(config.getUnitValue('user_id'), equals('43'));
 
       final Context context = Context.create(clock, config, dataFutureReady,
@@ -1435,80 +1294,22 @@ void main() {
       expect(context.getUnitValue('session_id'), equals('abc'));
     });
 
-    test('unitValueFollowsAUidChangedThroughUnitsField', () async {
-      final Context context = createReadyContext();
-      await context.waitUntilReady();
-
-      context.setUnit('u', 7);
-      expect(context.getUnitValue('u'), equals(7));
-      context.units_['u'] = '8';
-      expect(context.getUnitValue('u'), equals('8'));
-      expect(context.getUnitValues()['u'], equals('8'));
-      expect(() => context.setUnit('u', '8'), returnsNormally);
-    });
-
-    test('aUidRewrittenThroughUnitsFieldDropsTheNumberItWasSetAs', () async {
-      final Context context = createReadyContext();
-      await context.waitUntilReady();
-
-      context.setUnit('u', 125.75);
-      context.units_.remove('u');
-      context.units_['u'] = '125.75';
-      expect(context.getUnitValue('u'), equals('125.75'));
-      expect(context.getUnitHash('u', context.getUnitValue('u')!),
-          equals(Hashing.hashUnit('125.75')));
-
+    test('aConfigUidRewrittenThroughGetUnitsDropsTheNumberItWasSetAs', () {
       final config = ContextConfig.create()..setUnit('c', 125.75);
-      config.units_['c'] = '125.75';
+      config.getUnits()['c'] = '125.75';
       expect(config.getUnitValue('c'), equals('125.75'));
+      config.setUnit('n', 125.75);
+      config.setUnit('n', '125.75');
+      expect(config.getUnitValue('n'), equals('125.75'));
+      config.setUnit('n', 125.75);
+      expect(config.getUnitValue('n'), equals(125.75));
       config.setUnit('m', 8);
       expect(config.getUnitValue('m'), equals(8));
-      config.units_.remove('m');
+      config.getUnits().remove('m');
       expect(config.getUnitValue('m'), isNull);
-      expect(config.units_, isA<LinkedHashMap<String, String>>());
-
-      // An assigned map is kept as given, as in 2.1: setUnit writes the
-      // string form into it, and later writes to it are seen.
-      final assigned = <String, String>{'n': '7'};
-      config.units_ = assigned;
-      expect(identical(config.units_, assigned), isTrue);
-      config.setUnit('o', 9);
-      expect(assigned['o'], equals('9'));
-      expect(config.getUnitValue('o'), equals(9));
-      expect(config.getUnitValue('absent'), isNull);
-      expect(config.getUnitValue('o'), equals(9));
-      assigned['o'] = '10';
-      expect(config.getUnitValue('o'), equals('10'));
-
       config.setUnit('q', 125.75);
-      assigned.clear();
+      config.getUnits().clear();
       expect(config.getUnitValue('q'), isNull);
-      assigned['q'] = '125.75';
-      expect(config.getUnitValue('q'), equals('125.75'));
-      final fresh = Context.create(clock, config, dataFutureReady, dataProvider,
-          eventHandler, variableParser, audienceMatcher, null);
-      expect(fresh.getUnitHash('q', fresh.getUnitValue('q')!),
-          equals(Hashing.hashUnit('125.75')));
-      assigned['p'] = 'x';
-      expect(config.getUnit('p'), equals('x'));
-    });
-
-    test('aPlainMapMissingLookupTouchesOnlyTheQueriedKey', () {
-      final map = _CountingMap();
-      for (int i = 0; i < 100; i++) {
-        setUnitValue(map, 'u$i', i);
-      }
-      map.containsCalls = 0;
-      expect(unitValue(map, 'absent'), isNull);
-      expect(map.containsCalls, equals(0));
-    });
-
-    test('aPlainMapStringSetUnitReplacesTheStoredNumber', () {
-      final config = ContextConfig.create();
-      config.units_ = <String, String>{};
-      config.setUnit('u', 125.75);
-      config.setUnit('u', '125.75');
-      expect(config.getUnitValue('u'), equals('125.75'));
     });
 
     test('contextSetUnitValuesPreservesNumericUid', () {
@@ -1530,194 +1331,69 @@ void main() {
       expect(config.getUnitValue('u'), equals(125.75));
     });
 
-    test('aSetUnitsOverrideThatRewritesUnitsIsNotUndone', () async {
-      when(eventHandler.publish(any, any))
-          .thenAnswer((_) => createCompleteVoidCompleter());
-      final config = ContextConfig.create()
-        ..setUnit('session_id', 125)
-        ..setUnit('user_id', 125);
-      final context = _RewritingUnitsContext(clock, config, dataFutureReady,
-          dataProvider, eventHandler, variableParser, audienceMatcher);
+    test('theLastValueOfAnAttributeWins', () async {
+      final Context context = createReadyContext();
       await context.waitUntilReady();
-
-      expect(context.getUnits(), equals({'session_id': 'p-125'}));
-      context.track('goal1', null);
-      await context.publish();
-      final PublishEvent event =
-          verify(eventHandler.publish(context, captureAny)).captured.single
-              as PublishEvent;
-      expect(event.units.map((u) => u.uid),
-          equals([utf8.decode(Hashing.hashUnit('p-125'))]));
+      context.setAttribute('age', 10);
+      context.setAttribute('plan', 'free');
+      context.setAttribute('age', 30);
+      expect(context.getAttributes(), equals({'age': 30, 'plan': 'free'}));
     });
 
-    test('aLegacyStringGetUnitHashOverrideWorksWithNumericUids', () async {
-      when(eventHandler.publish(any, any))
-          .thenAnswer((_) => createCompleteVoidCompleter());
-      final config = ContextConfig.create()..setUnit('session_id', 125.75);
-      final context = _StringHashContext(clock, config, dataFutureReady,
-          dataProvider, eventHandler, variableParser, audienceMatcher);
-      await context.waitUntilReady();
-
-      final int treatment = context.getTreatment('exp_test_ab');
-      context.track('goal1', null);
-      final callsBeforePublish = context.hashedUids.length;
-      await context.publish();
-      expect(context.getPendingCount(), equals(0));
-      expect(context.hashedUids.length, greaterThan(callsBeforePublish));
-      expect(context.hashedUids, everyElement('126'));
-      final PublishEvent event =
-          verify(eventHandler.publish(context, captureAny)).captured.single
-              as PublishEvent;
-      expect(
-          event.units.single.uid, equals(utf8.decode(Hashing.hashUnit('126'))));
-      final ExperimentVariables ab = context.getExperiment('exp_test_ab')!;
-      expect(
-          treatment,
-          equals(VariantAssigner(Hashing.hashUnit('126'))
-              .assign(ab.data.split, ab.data.seedHi, ab.data.seedLo)));
-    });
-
-    test('aCaseInsensitiveUnitsMapKeepsOneValuePerEntry', () {
-      final config = ContextConfig.create();
-      config.units_ = SplayTreeMap<String, String>(
-          (a, b) => a.toLowerCase().compareTo(b.toLowerCase()));
-      config.setUnit('User', 125.75);
-      expect(config.getUnitValue('user'), equals(125.75));
-      config.setUnit('user', '125.75');
-      expect(config.getUnitValue('User'), equals('125.75'));
-      expect(config.getUnitValue('user'), equals('125.75'));
-      expect(config.getUnitValues().values.single, equals('125.75'));
-      final context = Context.create(clock, config, dataFutureReady,
-          dataProvider, eventHandler, variableParser, audienceMatcher, null);
-      final String key = context.getUnits().keys.single;
-      expect(context.getUnitHash(key, context.getUnitValue(key)!),
-          equals(Hashing.hashUnit('125.75')));
-    });
-
-    test('unitValuesHonourAContextThatOverridesTheUnitGetters', () async {
-      final context = _GetterUnitsContext(
-          clock,
-          ContextConfig.create(),
-          dataFutureReady,
-          dataProvider,
-          eventHandler,
-          variableParser,
-          audienceMatcher);
-      expect(context.getUnitValue('session_id'), equals('abc'));
-      expect(context.getUnitValues(), equals({'session_id': 'abc'}));
-    });
-
-    test('aContextUnitSeenMissingDropsItsNumber', () async {
-      final config = ContextConfig.create();
-      final context = _SortedUnitsContext(clock, config, dataFutureReady,
-          dataProvider, eventHandler, variableParser, audienceMatcher);
-      context.setUnit('k', 5.0);
-      expect(context.getUnitValue('k'), equals(5.0));
-      context.units_.remove('k');
-      expect(context.getUnitValue('k'), isNull);
-      context.units_['k'] = '5.0';
-      expect(context.getUnitValue('k'), equals('5.0'));
-      expect(context.getUnitValues(), equals({'k': '5.0'}));
-    });
-
-    test('unitValuesFollowTheGettersWhenTheyDisagreeWithUnits', () async {
-      final config = ContextConfig.create();
-      final context = _OtherUnitContext(clock, config, dataFutureReady,
-          dataProvider, eventHandler, variableParser, audienceMatcher);
-      context.setUnit('k', 5.0);
-      expect(context.getUnitValue('k'), equals('other'));
-      expect(context.getUnitValues(), equals({'k': 'other'}));
-    });
-
-    test('aCaseInsensitiveMissDropsTheNumberOfAnEqualKey', () {
-      final config = ContextConfig.create();
-      config.units_ = SplayTreeMap<String, String>(
-          (a, b) => a.toLowerCase().compareTo(b.toLowerCase()));
-      config.setUnit('User', 5.0);
-      config.units_.remove('user');
-      expect(config.getUnitValue('user'), isNull);
-      config.units_['user'] = '5.0';
-      expect(config.getUnitValue('user'), equals('5.0'));
-    });
-
-    test('aNumberOfARemovedKeyDoesNotLeakOntoAnotherUnit', () {
-      final config = ContextConfig.create();
-      config.units_ = SplayTreeMap<String, String>(
-          (a, b) => a.toLowerCase().compareTo(b.toLowerCase()));
-      config.setUnit('User', 5.0);
-      config.units_.remove('User');
-      config.units_['x'] = '5.0';
-      expect(config.getUnitValue('x'), equals('5.0'));
-    });
-
-    test('aStaleKeyIsNotMatchedToANeighbouringUnit', () {
-      final config = ContextConfig.create();
-      final units = SplayTreeMap<String, String>(
-          (a, b) => a.toLowerCase().compareTo(b.toLowerCase()));
-      config.units_ = units;
-      config.setUnit('b', 5.0);
-      // Removed without a lookup, so its number is still stored under 'b'.
-      units.remove('b');
-      units['c'] = '5.0';
-      // 'a' and 'c' sit next to where 'b' was: neither inherits its number.
-      expect(config.getUnitValue('c'), equals('5.0'));
-      units['a'] = '5.0';
-      expect(config.getUnitValue('a'), equals('5.0'));
-    });
-
-    test('stringLiteralSetUnitsCallsReachA21Override', () async {
-      final config = _StringUnitsConfig();
-      final ContextConfig asConfig = config;
-      asConfig.setUnits({'session_id': 'abc'});
-      asConfig.setUnits({});
-      expect(
-          config.seen,
-          equals([
-            {'session_id': 'abc'},
-            {}
-          ]));
-
-      final context = _StringUnitsContext(
-          clock,
-          ContextConfig.create(),
-          dataFutureReady,
-          dataProvider,
-          eventHandler,
-          variableParser,
-          audienceMatcher);
-      final Context asContext = context;
-      asContext.setUnits({'user_id': '42'});
-      asContext.setUnits({});
-      expect(context.seen, equals({}));
-      expect(context.getUnit('user_id'), equals('42'));
-
-      final numeric = ContextConfig.create()
-        ..setUnitValues({'session_id': 5.0, 'user_id': 'u'});
-      expect(
-          numeric.getUnitValues(), equals({'session_id': 5.0, 'user_id': 'u'}));
-    });
-
-    test('aNumberSeenReplacedIsNotRevivedByTheSameText', () async {
-      when(eventHandler.publish(any, any))
-          .thenAnswer((_) => createCompleteVoidCompleter());
-      final assigned = <String, String>{};
-      final config = ContextConfig.create()..units_ = assigned;
-      config.setUnit('k', 125.75);
-      assigned['k'] = 'other';
-      expect(config.getUnitValue('k'), equals('other'));
-      assigned['k'] = '125.75';
-      expect(config.getUnitValue('k'), equals('125.75'));
-
-      final context = Context.create(clock, config, dataFutureReady,
-          dataProvider, eventHandler, variableParser, audienceMatcher, null);
+    test('aClosedContextIsNoLongerClosing', () async {
+      final sent = Completer<void>();
+      when(eventHandler.publish(any, any)).thenAnswer((_) => sent);
+      final Context context = createReadyContext();
       await context.waitUntilReady();
       context.track('goal1', null);
-      await context.publish();
-      final PublishEvent event =
-          verify(eventHandler.publish(context, captureAny)).captured.single
-              as PublishEvent;
-      expect(event.units.single.uid,
-          equals(utf8.decode(Hashing.hashUnit('125.75'))));
+      final Future<void> closing = context.close();
+      expect(context.isClosing(), isTrue);
+      expect(context.isClosed(), isFalse);
+      sent.complete();
+      await closing;
+      expect(context.isClosing(), isFalse);
+      expect(context.isClosed(), isTrue);
+    });
+
+    test('unitValuesOfAConfigComeFromItsGetUnits', () {
+      final config = _CopiedUnitsConfig()
+        ..setUnit('user_id', 125.75)
+        ..setUnit('session_id', 'abc');
+      expect(config.getUnitValue('user_id'), equals('125.75'));
+      expect(config.getUnitValues(),
+          equals({'user_id': '125.75', 'session_id': 'abc'}));
+    });
+
+    test('getUnitValuesReturnsACopy', () async {
+      final Context context = createReadyContext();
+      await context.waitUntilReady();
+      context.setUnit('store_id', 7);
+      context.getUnitValues()['store_id'] = 8;
+      expect(context.getUnitValue('store_id'), equals(7));
+    });
+
+    test('aCustomFieldThatCannotBeReadIsReportedToTheEventLogger', () async {
+      final context = createReadyContextWithData(ContextData(experiments: [
+        Experiment.fromMap(data.experiments.first.toMap())
+          ..customFieldValues = [
+            CustomFieldValue(name: 'broken', value: '{', type: 'json'),
+            CustomFieldValue(name: 'future', value: 'x', type: 'new-type'),
+          ]
+      ]));
+      await context.waitUntilReady();
+      final String name = context.getExperiments().single;
+      clearInteractions(eventLogger);
+
+      expect(context.getCustomFieldValue(name, 'broken'), isNull);
+      expect(context.getCustomFieldValue(name, 'future'), isNull);
+      expect(
+          verify(eventLogger.handleEvent(context, EventType.error, captureAny))
+              .captured,
+          [
+            isA<FormatException>(),
+            isA<Exception>().having((e) => '$e', 'message',
+                contains("Unknown custom field type 'new-type'"))
+          ]);
     });
 
     test('malformedCustomFieldEntriesDoNotFailCreationOrRefresh', () async {
@@ -1843,49 +1519,6 @@ void main() {
       Context.create(clock, config, dataFutureReady, dataProvider, eventHandler,
           variableParser, audienceMatcher, null);
       expect(config.getUnitsCalls, equals(1));
-    });
-
-    test('plainUnitsMapsFromSubclassesAreUsedAsIn21', () async {
-      when(eventHandler.publish(any, any))
-          .thenAnswer((_) => createCompleteVoidCompleter());
-      final config = _SortedUnitsConfig()
-        ..setUnit('session_id', 'e791e240fcd3df7d238cfc285f475e8152fcc0ec');
-      expect(config.getUnit('session_id'),
-          equals('e791e240fcd3df7d238cfc285f475e8152fcc0ec'));
-      expect(config.units_, isA<SplayTreeMap<String, String>>());
-
-      final context = _SortedUnitsContext(clock, config, dataFutureReady,
-          dataProvider, eventHandler, variableParser, audienceMatcher);
-      await context.waitUntilReady();
-      expect(context.getUnitValue('session_id'),
-          equals('e791e240fcd3df7d238cfc285f475e8152fcc0ec'));
-      expect(context.getTreatment('exp_test_ab'), equals(1));
-
-      await context.publish();
-      final PublishEvent event =
-          verify(eventHandler.publish(context, captureAny)).captured.single
-              as PublishEvent;
-      expect(
-          event.units.single.uid,
-          equals(utf8.decode(
-              Hashing.hashUnit('e791e240fcd3df7d238cfc285f475e8152fcc0ec'))));
-    });
-
-    test('numericUidsKeepTheirHashWithPlainUnitsMaps', () async {
-      final config = _SortedUnitsConfig()
-        ..setUnit('session_id', 5.0)
-        ..setUnit('user_id', 125.75);
-      expect(config.getUnit('session_id'), equals('5.0'));
-      expect(config.getUnitValue('session_id'), equals(5.0));
-
-      final context = _SortedUnitsContext(clock, config, dataFutureReady,
-          dataProvider, eventHandler, variableParser, audienceMatcher);
-      await context.waitUntilReady();
-      expect(context.getUnitValue('session_id'), equals(5.0));
-      expect(context.getUnitValues(),
-          equals({'session_id': 5.0, 'user_id': 125.75}));
-      expect(context.getUnitHash('session_id', 5.0),
-          equals(Hashing.hashUnit('5')));
     });
 
     test('aConfigThatImplementsGetUnitsOnlyStillCreatesAContext', () async {
@@ -2015,42 +1648,6 @@ void main() {
       expect(context.getPendingCount(), equals(1));
     });
 
-    test('aUidRewrittenAfterHashingKeepsTheFirstHashAsIn21', () async {
-      when(eventHandler.publish(any, any))
-          .thenAnswer((_) => createCompleteVoidCompleter());
-      final config = ContextConfig.create()..setUnit('session_id', 'A');
-      final context = Context.create(clock, config, dataFutureReady,
-          dataProvider, eventHandler, variableParser, audienceMatcher, null);
-      await context.waitUntilReady();
-
-      final int ab = context.getTreatment('exp_test_ab');
-      context.units_['session_id'] = 'B';
-      final int abc = context.getTreatment('exp_test_abc');
-      await context.publish();
-
-      final assigner = VariantAssigner(Hashing.hashUnit('A'));
-      final ExperimentVariables abData = context.getExperiment('exp_test_ab')!;
-      final ExperimentVariables abcData =
-          context.getExperiment('exp_test_abc')!;
-      expect(
-          ab,
-          equals(assigner.assign(
-              abData.data.split, abData.data.seedHi, abData.data.seedLo)));
-      expect(
-          abc,
-          equals(assigner.assign(
-              abcData.data.split, abcData.data.seedHi, abcData.data.seedLo)));
-      final PublishEvent event =
-          verify(eventHandler.publish(context, captureAny)).captured.single
-              as PublishEvent;
-      expect(
-          event.units.single.uid, equals(utf8.decode(Hashing.hashUnit('A'))));
-      expect(
-          identical(context.getUnitHash('session_id', 'B'),
-              context.getUnitHash('session_id', 'A')),
-          isTrue);
-    });
-
     test('paddedUidSetAgainThrowsAsIn21', () async {
       final Context context = createReadyContext();
       await context.waitUntilReady();
@@ -2064,57 +1661,18 @@ void main() {
               (e) => e.toString() == 'Exception: Unit padded already set.')));
     });
 
-    test('acceptedStringRepeatTrimsWithoutReplacingACachedHash', () async {
-      for (final cacheFirst in [false, true]) {
-        when(eventHandler.publish(any, any))
-            .thenAnswer((_) => createCompleteVoidCompleter());
-        final config = ContextConfig.create();
-        final context = _StringHashContext(clock, config, dataFutureReady,
-            dataProvider, eventHandler, variableParser, audienceMatcher);
-        await context.waitUntilReady();
-        context.units_['session_id'] = ' abc ';
-        if (cacheFirst) {
-          context.getUnitHash('session_id', ' abc ');
-        }
-        context.setUnit('session_id', ' abc ');
-        expect(context.getUnit('session_id'), 'abc');
-        expect(context.getUnitValue('session_id'), 'abc');
-        expect(() => context.setUnit('session_id', ' abc '), throwsException);
-        context.track('goal', null);
-        await context.close();
-        final event = verify(eventHandler.publish(context, captureAny))
-            .captured
-            .single as PublishEvent;
-        expect(event.units.single.uid,
-            utf8.decode(Hashing.hashUnit(cacheFirst ? ' abc ' : 'abc')));
-      }
-    });
-
-    test('numericRepeatKeepsFirstIdentityThroughClose', () async {
-      for (final pair in <List<num>>[
-        [9007199254740993, 9007199254740992.0],
-        [9007199254740992.0, 9007199254740993],
-        [125, 125.0],
-        [125.0, 125],
-      ]) {
-        when(eventHandler.publish(any, any))
-            .thenAnswer((_) => createCompleteVoidCompleter());
-        final config = ContextConfig.create()..setUnit('numeric_id', pair[0]);
-        final context = _StringHashContext(clock, config, dataFutureReady,
-            dataProvider, eventHandler, variableParser, audienceMatcher);
-        await context.waitUntilReady();
-        context.setUnit('numeric_id', pair[1]);
-        context.track('goal', null);
-        await context.close();
-        final event = verify(eventHandler.publish(context, captureAny))
-            .captured
-            .single as PublishEvent;
-        final expected = Hashing.hashInput(pair[0]);
-        expect(event.units.single.uid, utf8.decode(Hashing.hashUnit(expected)));
-        expect(context.hashedUids, contains(expected));
-        expect(context.getUnitValue('numeric_id').runtimeType,
-            pair[0].runtimeType);
-      }
+    // UIDs are trimmed as Java's String.trim() does: characters up to U+0020
+    // only, so a no-break space is part of the UID, as in Java.
+    test('uidsAreTrimmedAsJavaTrimsThem', () async {
+      final Context context = createReadyContext();
+      await context.waitUntilReady();
+      context.setUnit('control', '\t abc\u0000\u001f ');
+      expect(context.getUnit('control'), 'abc');
+      context.setUnit('nbsp', '\u00a0abc\u00a0');
+      expect(context.getUnit('nbsp'), '\u00a0abc\u00a0');
+      context.setUnit('em', '\u2003abc\u0085');
+      expect(context.getUnit('em'), '\u2003abc\u0085');
+      expect(() => context.setUnit('blank', '\u0000 \t'), throwsException);
     });
 
     test('numericUnitIsPublishedWithItsNumericHash', () async {
@@ -2136,18 +1694,30 @@ void main() {
           event.units.single.uid, equals(utf8.decode(Hashing.hashUnit('126'))));
     });
 
-    test('subclassOverridingSetUnitsWithStringsStillWorks', () async {
-      final config = ContextConfig.create()
-        ..setUnit('session_id', 'abc')
-        ..setUnit('user_id', 42);
-      final context = _StringUnitsContext(clock, config, dataFutureReady,
-          dataProvider, eventHandler, variableParser, audienceMatcher);
-      await context.waitUntilReady();
-
-      expect(context.seen, equals({'session_id': 'abc', 'user_id': '42'}));
-      expect(context.getUnitValue('user_id'), equals(42));
-      expect(
-          context.getUnitHash('user_id', 42), equals(Hashing.hashUnit('42')));
+    test('numericRepeatKeepsFirstIdentityThroughClose', () async {
+      for (final pair in <List<num>>[
+        [9007199254740993, 9007199254740992.0],
+        [9007199254740992.0, 9007199254740993],
+        [125, 125.0],
+        [125.0, 125],
+      ]) {
+        when(eventHandler.publish(any, any))
+            .thenAnswer((_) => createCompleteVoidCompleter());
+        final config = ContextConfig.create()..setUnit('numeric_id', pair[0]);
+        final context = Context.create(clock, config, dataFutureReady,
+            dataProvider, eventHandler, variableParser, audienceMatcher, null);
+        await context.waitUntilReady();
+        context.setUnit('numeric_id', pair[1]);
+        context.track('goal', null);
+        await context.close();
+        final event = verify(eventHandler.publish(context, captureAny))
+            .captured
+            .single as PublishEvent;
+        final expected = Hashing.hashInput(pair[0]);
+        expect(event.units.single.uid, utf8.decode(Hashing.hashUnit(expected)));
+        expect(context.getUnitValue('numeric_id').runtimeType,
+            pair[0].runtimeType);
+      }
     });
 
     test('numericUnitsAssignLikeTheirJavaScriptToFixedForm', () async {
@@ -2192,15 +1762,11 @@ void main() {
 
       // One context per experiment: the unit hash is cached per unit type,
       // so each assignment path must hash the UID itself.
-      Future<int> treatment(Object uid, String experiment,
-          {bool legacy = false}) async {
+      Future<int> treatment(Object uid, String experiment) async {
         final config = ContextConfig.create()..setUnit('u', uid);
         final completer = Completer<ContextData>()..complete(splitRule);
-        final context = legacy
-            ? _StringHashContext(clock, config, completer, dataProvider,
-                eventHandler, variableParser, audienceMatcher)
-            : Context.create(clock, config, completer, dataProvider,
-                eventHandler, variableParser, audienceMatcher, null);
+        final context = Context.create(clock, config, completer, dataProvider,
+            eventHandler, variableParser, audienceMatcher, null);
         await context.waitUntilReady();
         return context.peekTreatment(experiment);
       }
@@ -2211,15 +1777,32 @@ void main() {
           final int expected = await treatment('${i + 1}', name);
           expect(await treatment(i + 0.75, name), equals(expected),
               reason: '$name uid ${i + 0.75}');
-          expect(
-              await treatment(i + 0.75, name, legacy: true), equals(expected),
-              reason: 'legacy $name uid ${i + 0.75}');
           if (await treatment('${i + 0.75}', name) != expected) {
             discriminating++;
           }
         }
         // Hashing "i.75" instead of "i+1" would change some assignments.
         expect(discriminating, greaterThan(0), reason: name);
+      }
+    });
+
+    test('a refresh never calls a customer Experiment.toMap', () async {
+      const name = 'exp_test_ab';
+      ContextData throwing(int iteration) => ContextData(experiments: [
+            for (final e in data.experiments)
+              e.name == name
+                  ? (_ThrowingMapExperiment(e)..iteration = iteration)
+                  : e
+          ]);
+      final context = createReadyContextWithData(throwing(1));
+      await context.waitUntilReady();
+      expect(context.getTreatment(name), 1);
+      for (final iteration in [1, 999]) {
+        when(dataProvider.getContextData()).thenAnswer(
+            (_) => Completer<ContextData>()..complete(throwing(iteration)));
+        await context.refresh();
+        expect(context.getTreatment(name), 1);
+        expect(context.getPendingCount(), iteration == 1 ? 1 : 2);
       }
     });
 
@@ -2235,7 +1818,7 @@ void main() {
           dataProvider, eventHandler, variableParser, audienceMatcher, null);
       await context.waitUntilReady();
       expect(context.getUnitValue('float_id'), equals(125.75));
-      expect(context.getUnitHash('float_id', 125.75),
+      expect(ContextProbe(context).unitHash('float_id'),
           equals(Hashing.hashUnit('126')));
     });
 
@@ -2243,7 +1826,7 @@ void main() {
       final Context context = createReadyContext();
       await context.waitUntilReady();
       context.setUnit('float_id', 125.75);
-      expect(String.fromCharCodes(context.getUnitHash('float_id', 125.75)),
+      expect(String.fromCharCodes(ContextProbe(context).unitHash('float_id')),
           equals(String.fromCharCodes(Hashing.hashUnit('126'))));
     });
 
@@ -2301,7 +1884,6 @@ void main() {
 
       await context.refresh();
 
-      // Verify event logger was called for the refresh event
       verify(eventLogger.handleEvent(context, EventType.refresh, refreshData))
           .called(1);
     });
@@ -3067,17 +2649,18 @@ void main() {
 
     test('refreshFailsAndCanRetryWhenApplyingDataThrows', () async {
       final failure = Exception('parser failed');
+      final parser = _ThrowingVariableParser();
       final throwingContext = Context.create(
           clock,
           ContextConfig.create()..setUnits(units),
           dataFutureReady,
           dataProvider,
           eventHandler,
-          DefaultVariableParser(),
+          parser,
           audienceMatcher,
           eventLogger);
       await throwingContext.waitUntilReady();
-      throwingContext.variableParser_ = _ThrowingVariableParser(failure);
+      parser.error = failure;
 
       when(dataProvider.getContextData())
           .thenAnswer((_) => refreshDataFutureReady);
@@ -3087,7 +2670,7 @@ void main() {
       verify(eventLogger.handleEvent(throwingContext, EventType.error, failure))
           .called(1);
 
-      throwingContext.variableParser_ = DefaultVariableParser();
+      parser.error = null;
       await throwingContext.refresh().timeout(const Duration(seconds: 2));
       expect(throwingContext.getExperiments(),
           equals(refreshData.experiments.map((e) => e.name).toList()));
@@ -3166,12 +2749,12 @@ void main() {
       when(eventHandler.publish(any, any))
           .thenAnswer((_) => createErrorVoidCompleter(Exception('FAILED')));
       await expectLater(context.close(), throwsException);
-      expect(context.refreshTimer_, isNull);
+      expect(ContextProbe(context).hasRefreshTimer, isFalse);
 
       when(dataProvider.getContextData())
           .thenAnswer((_) => refreshDataFutureReady);
       await context.refresh();
-      expect(context.refreshTimer_, isNotNull);
+      expect(ContextProbe(context).hasRefreshTimer, isTrue);
       await Future<void>.delayed(const Duration(milliseconds: 40));
       expect(verify(dataProvider.getContextData()).callCount,
           greaterThanOrEqualTo(2));
@@ -3180,7 +2763,7 @@ void main() {
           .thenAnswer((_) => createCompleteVoidCompleter());
       await context.close();
       expect(context.isClosed(), isTrue);
-      expect(context.refreshTimer_, isNull);
+      expect(ContextProbe(context).hasRefreshTimer, isFalse);
     });
 
     test('aFailedExplicitRefreshAfterAFailedCloseKeepsAutomaticRefreshOff',
@@ -3199,7 +2782,7 @@ void main() {
       when(dataProvider.getContextData()).thenAnswer(
           (_) => Completer<ContextData>()..completeError(Exception('down')));
       await expectLater(context.refresh(), throwsException);
-      expect(context.refreshTimer_, isNull);
+      expect(ContextProbe(context).hasRefreshTimer, isFalse);
       await Future<void>.delayed(const Duration(milliseconds: 40));
       verify(dataProvider.getContextData()).called(1);
     });
@@ -3225,79 +2808,65 @@ void main() {
       await Future<void>.delayed(const Duration(milliseconds: 1));
       expect(context.getExperiments(),
           equals(refreshData.experiments.map((e) => e.name).toList()));
-      expect(context.refreshTimer_, isNull);
+      expect(ContextProbe(context).hasRefreshTimer, isFalse);
       await Future<void>.delayed(const Duration(milliseconds: 40));
       verifyNever(dataProvider.getContextData());
     });
 
-    test('anIgnoredExplicitRefreshAfterAFailedCloseDoesNotRearmWhenReady',
-        () async {
-      final config = ContextConfig.create()
-        ..setUnits(units)
-        ..setPublishDelay(-1)
-        ..setRefreshInterval(5);
-      final context = _IgnoringDataContext(
-          refreshData,
-          clock,
-          config,
-          dataFutureReady,
-          dataProvider,
-          eventHandler,
-          variableParser,
-          audienceMatcher,
-          eventLogger);
+    test('warm unit reads resolve nothing', () async {
+      final context = createReadyContext();
       await context.waitUntilReady();
-      expect(context.isReady(), isTrue);
-      context.track('goal1', null);
-      when(eventHandler.publish(any, any))
-          .thenAnswer((_) => createErrorVoidCompleter(Exception('FAILED')));
-      await expectLater(context.close(), throwsException);
-      expect(context.refreshTimer_, isNull);
+      const name = 'exp_test_ab';
+      const key = 'banner.size';
+      context.getTreatment(name);
+      context.getVariableValue(key, null);
 
+      void expectWarmReads() {
+        ContextCounters.reset();
+        context.getTreatment(name);
+        context.peekTreatment(name);
+        context.getVariableValue(key, null);
+        context.peekVariableValue(key, null);
+        expect(ContextCounters.assignmentLookups, 4);
+        expect(ContextCounters.slowAssignmentLookups, 0);
+      }
+
+      expectWarmReads();
       when(dataProvider.getContextData())
           .thenAnswer((_) => refreshDataFutureReady);
       await context.refresh();
-      expect(context.getData(), same(data));
-      expect(context.refreshTimer_, isNull);
+      context.getTreatment(name);
+      context.getVariableValue(key, null);
+      expectWarmReads();
     });
 
-    test(
-        'anIgnoredExplicitRefreshAfterAnEarlierInstallAndFailedCloseDoesNotRearm',
-        () async {
-      final ignored = ContextData(experiments: []);
-      final config = ContextConfig.create()
-        ..setUnits(units)
-        ..setPublishDelay(-1)
-        ..setRefreshInterval(5);
-      final context = _IgnoringDataContext(
-          ignored,
-          clock,
-          config,
-          dataFutureReady,
-          dataProvider,
-          eventHandler,
-          variableParser,
-          audienceMatcher,
-          eventLogger);
+    test('a warm read of a failed context resolves nothing', () async {
+      final context = createContextWithDefaultConfig(dataFutureFailed);
+      dataFutureFailed.completeError(Exception('FAILED'));
       await context.waitUntilReady();
+      expect(context.isFailed(), isTrue);
+      context.peekTreatment('exp_test_ab');
+      ContextCounters.reset();
+      expect(context.peekTreatment('exp_test_ab'), 0);
+      expect(ContextCounters.slowAssignmentLookups, 0);
+    });
 
-      when(dataProvider.getContextData())
-          .thenAnswer((_) => refreshDataFutureReady);
-      await context.refresh();
-      expect(context.getData(), same(refreshData));
-      context.clearRefreshTimer();
-
-      context.track('goal1', null);
-      when(eventHandler.publish(any, any))
-          .thenAnswer((_) => createErrorVoidCompleter(Exception('FAILED')));
-      await expectLater(context.close(), throwsException);
-      expect(context.refreshTimer_, isNull);
-
-      when(dataProvider.getContextData())
-          .thenAnswer((_) => Completer<ContextData>()..complete(ignored));
-      await context.refresh();
-      expect(context.getData(), same(refreshData));
-      expect(context.refreshTimer_, isNull);
+    test('a variable key whose first candidate is warm but unassigned',
+        () async {
+      final first = data.experiments.firstWhere((e) => e.name == 'exp_test_ab');
+      final unassigned = Experiment.fromMap(first.toMap()
+        ..['name'] = 'exp_aaa_first'
+        ..['id'] = 0
+        ..['unitType'] = 'device_id');
+      final context = createReadyContextWithData(
+          ContextData(experiments: [unassigned, first]));
+      await context.waitUntilReady();
+      context.peekTreatment('exp_aaa_first');
+      expect(context.getVariableValue('banner.border', 'd'), 1);
+      expect(context.getVariableValue('banner.border', 'd'), 1);
+      expect(
+          ContextProbe(context).exposures.map((e) => '${e.name}:${e.variant}'),
+          ['exp_test_ab:1']);
     });
 
     for (final explicitFails in [false, true]) {
@@ -3332,7 +2901,7 @@ void main() {
 
         inFlight.complete(refreshData);
         await Future<void>.delayed(const Duration(milliseconds: 1));
-        expect(context.refreshTimer_, isNull);
+        expect(ContextProbe(context).hasRefreshTimer, isFalse);
       });
     }
 
@@ -3352,11 +2921,11 @@ void main() {
       when(eventHandler.publish(any, any))
           .thenAnswer((_) => createErrorVoidCompleter(Exception('FAILED')));
       await expectLater(context.close(), throwsException);
-      expect(context.refreshTimer_, isNull);
+      expect(ContextProbe(context).hasRefreshTimer, isFalse);
 
       await context.refresh();
-      expect(context.refreshTimer_, isNotNull);
-      context.clearRefreshTimer();
+      expect(ContextProbe(context).hasRefreshTimer, isTrue);
+      ContextProbe(context).cancelRefreshTimer();
     });
 
     test('anExplicitRefreshJoiningAnAutomaticOneAfterAFailedCloseRearms',
@@ -3381,8 +2950,8 @@ void main() {
       inFlight.complete(refreshData);
       await joined;
       verifyNever(dataProvider.getContextData());
-      expect(context.refreshTimer_, isNotNull);
-      context.clearRefreshTimer();
+      expect(ContextProbe(context).hasRefreshTimer, isTrue);
+      ContextProbe(context).cancelRefreshTimer();
     });
 
     test('refreshKeepsAssignmentCacheWhenNotChanged', () async {
@@ -3980,8 +3549,6 @@ void main() {
       context.setUnit('org_id', 42);
       final Map<String, String> after = context.getUnits();
       expect(after['org_id'], equals('42'));
-      final Map<String, String> field = context.units_;
-      expect(field['org_id'], equals('42'));
     });
 
     test('trackPassesPropertiesToGoalAchievement', () async {
@@ -4318,19 +3885,19 @@ void main() {
         ..setRefreshInterval(60000);
       final context = createContext(config, dataFutureReady);
       await context.waitUntilReady();
-      expect(context.refreshTimer_, isNotNull);
+      expect(ContextProbe(context).hasRefreshTimer, isTrue);
 
       final refreshing = Completer<ContextData>();
       when(dataProvider.getContextData()).thenAnswer((_) => refreshing);
       final refresh = context.refresh();
 
       await context.close();
-      expect(context.refreshTimer_, isNull);
+      expect(ContextProbe(context).hasRefreshTimer, isFalse);
 
       refreshing.complete(refreshData);
       await refresh;
 
-      expect(context.refreshTimer_, isNull);
+      expect(ContextProbe(context).hasRefreshTimer, isFalse);
     });
 
     test('assignmentsStickyAcrossRefreshWhenOnlySeedsSplitConfigChange',
@@ -4373,14 +3940,14 @@ void main() {
       expect(context.getPendingCount(), equals(2));
     });
 
-    test('indeterminateAudienceKeepsCachedMismatchAssignment', () async {
+    test('indeterminateAudienceReplacesCachedMismatchAssignment', () async {
       final context = createReadyContextWithData(audienceData);
       await context.waitUntilReady();
       context.setAttribute('age', 10);
 
       context.getTreatment('exp_test_ab');
       expect(context.getPendingCount(), equals(1));
-      expect(context.exposures_.last.audienceMismatch, isTrue);
+      expect(ContextProbe(context).exposures.last.audienceMismatch, isTrue);
 
       final bytes = await getResourceBytes("audience_context.json");
       final changed = deser.deserialize(bytes, 0, bytes.length)!;
@@ -4390,11 +3957,12 @@ void main() {
       when(dataProvider.getContextData()).thenAnswer((_) => refreshing);
       await context.refresh();
 
-      // The audience now evaluates to null: JS keeps the cached flag rather
-      // than treating it as a change, so no second exposure is queued.
+      // The audience now evaluates to null, which counts as a match, as on a
+      // fresh read (Java and JS), so the mismatch is replaced and exposed.
       context.setAttribute('other', 1);
       context.getTreatment('exp_test_ab');
-      expect(context.getPendingCount(), equals(1));
+      expect(context.getPendingCount(), equals(2));
+      expect(ContextProbe(context).exposures.last.audienceMismatch, isFalse);
     });
   });
 }
@@ -4406,36 +3974,42 @@ class _ThrowingEventLogger implements ContextEventLogger {
   }
 }
 
-class _ThrowingVariableParser implements VariableParser {
-  _ThrowingVariableParser(this.error);
-  final Exception error;
+class _ThrowingVariableParser extends DefaultVariableParser {
+  Exception? error;
 
   @override
   Map<String, dynamic>? parse(Context context, String experimentName,
-      String variantName, String variableValue) {
-    throw error;
+      String variantName, String config) {
+    final Exception? failure = error;
+    if (failure != null) {
+      throw failure;
+    }
+    return super.parse(context, experimentName, variantName, config);
   }
 }
 
-class _StringUnitsContext extends Context {
-  _StringUnitsContext(
-      Clock clock,
-      ContextConfig config,
-      Completer<ContextData> dataFuture,
-      ContextDataProvider dataProvider,
-      ContextEventHandler eventHandler,
-      VariableParser variableParser,
-      AudienceMatcher audienceMatcher)
-      : super(clock, config, dataFuture, dataProvider, eventHandler,
-            variableParser, audienceMatcher, null);
-
-  Map<String, String>? seen;
+// A 2.1-era Experiment implementation that never needed toMap.
+class _ThrowingMapExperiment extends Experiment {
+  _ThrowingMapExperiment(Experiment source)
+      : super(
+            id: source.id,
+            name: source.name,
+            unitType: source.unitType,
+            iteration: source.iteration,
+            seedHi: source.seedHi,
+            seedLo: source.seedLo,
+            split: source.split,
+            trafficSeedHi: source.trafficSeedHi,
+            trafficSeedLo: source.trafficSeedLo,
+            trafficSplit: source.trafficSplit,
+            fullOnVariant: source.fullOnVariant,
+            applications: source.applications,
+            variants: source.variants,
+            audienceStrict: source.audienceStrict,
+            audience: source.audience);
 
   @override
-  void setUnits(Map<String, String> units) {
-    seen = Map.of(units);
-    super.setUnits(units);
-  }
+  Map<String, dynamic> toMap() => throw UnimplementedError('toMap');
 }
 
 class _FailOnceVariableParser extends DefaultVariableParser {
@@ -4452,25 +4026,9 @@ class _FailOnceVariableParser extends DefaultVariableParser {
   }
 }
 
-class _SortedUnitsConfig extends ContextConfig {
+class _CopiedUnitsConfig extends ContextConfig {
   @override
-  Map<String, String> units_ = SplayTreeMap<String, String>();
-}
-
-class _SortedUnitsContext extends Context {
-  _SortedUnitsContext(
-      Clock clock,
-      ContextConfig config,
-      Completer<ContextData> dataFuture,
-      ContextDataProvider dataProvider,
-      ContextEventHandler eventHandler,
-      VariableParser variableParser,
-      AudienceMatcher audienceMatcher)
-      : super(clock, config, dataFuture, dataProvider, eventHandler,
-            variableParser, audienceMatcher, null);
-
-  @override
-  final Map<String, String> units_ = SplayTreeMap<String, String>();
+  Map<String, String> getUnits() => Map.of(super.getUnits());
 }
 
 class _GetUnitsOnlyConfig implements ContextConfig {
@@ -4504,160 +4062,5 @@ class _CountingUnitsConfig extends ContextConfig {
   Map<String, String> getUnits() {
     getUnitsCalls++;
     return super.getUnits();
-  }
-}
-
-class _RewritingUnitsContext extends Context {
-  _RewritingUnitsContext(
-      Clock clock,
-      ContextConfig config,
-      Completer<ContextData> dataFuture,
-      ContextDataProvider dataProvider,
-      ContextEventHandler eventHandler,
-      VariableParser variableParser,
-      AudienceMatcher audienceMatcher)
-      : super(clock, config, dataFuture, dataProvider, eventHandler,
-            variableParser, audienceMatcher, null);
-
-  @override
-  void setUnits(Map<String, String> units) {
-    super.setUnits({'session_id': 'p-${units['session_id']}'});
-  }
-}
-
-class _IgnoringDataContext extends Context {
-  _IgnoringDataContext(
-      this.ignored,
-      Clock clock,
-      ContextConfig config,
-      Completer<ContextData> dataFuture,
-      ContextDataProvider dataProvider,
-      ContextEventHandler eventHandler,
-      VariableParser variableParser,
-      AudienceMatcher audienceMatcher,
-      ContextEventLogger eventLogger)
-      : super(clock, config, dataFuture, dataProvider, eventHandler,
-            variableParser, audienceMatcher, eventLogger);
-
-  final ContextData ignored;
-
-  @override
-  void setData(ContextData data) {
-    if (!identical(data, ignored)) {
-      super.setData(data);
-    }
-  }
-}
-
-class _InstallingContext extends Context {
-  _InstallingContext(
-      this.installed,
-      Clock clock,
-      ContextConfig config,
-      Completer<ContextData> dataFuture,
-      ContextDataProvider dataProvider,
-      ContextEventHandler eventHandler,
-      VariableParser variableParser,
-      AudienceMatcher audienceMatcher,
-      ContextEventLogger eventLogger)
-      : super(clock, config, dataFuture, dataProvider, eventHandler,
-            variableParser, audienceMatcher, eventLogger);
-
-  final ContextData installed;
-
-  @override
-  void setData(ContextData data) => super.setData(installed);
-}
-
-class _StringHashContext extends Context {
-  _StringHashContext(
-      Clock clock,
-      ContextConfig config,
-      Completer<ContextData> dataFuture,
-      ContextDataProvider dataProvider,
-      ContextEventHandler eventHandler,
-      VariableParser variableParser,
-      AudienceMatcher audienceMatcher)
-      : super(clock, config, dataFuture, dataProvider, eventHandler,
-            variableParser, audienceMatcher, null);
-
-  final List<String> hashedUids = [];
-
-  @override
-  Uint8List getUnitHash(final String unitType, final String unitUID) {
-    hashedUids.add(unitUID);
-    return super.getUnitHash(unitType, unitUID);
-  }
-}
-
-class _GetterUnitsContext extends Context {
-  _GetterUnitsContext(
-      Clock clock,
-      ContextConfig config,
-      Completer<ContextData> dataFuture,
-      ContextDataProvider dataProvider,
-      ContextEventHandler eventHandler,
-      VariableParser variableParser,
-      AudienceMatcher audienceMatcher)
-      : super(clock, config, dataFuture, dataProvider, eventHandler,
-            variableParser, audienceMatcher, null);
-
-  @override
-  String? getUnit(final String unitType) =>
-      unitType == 'session_id' ? 'abc' : null;
-
-  @override
-  Map<String, String> getUnits() => {'session_id': 'abc'};
-}
-
-class _OtherUnitContext extends Context {
-  _OtherUnitContext(
-      Clock clock,
-      ContextConfig config,
-      Completer<ContextData> dataFuture,
-      ContextDataProvider dataProvider,
-      ContextEventHandler eventHandler,
-      VariableParser variableParser,
-      AudienceMatcher audienceMatcher)
-      : super(clock, config, dataFuture, dataProvider, eventHandler,
-            variableParser, audienceMatcher, null);
-
-  @override
-  String? getUnit(final String unitType) =>
-      super.getUnit(unitType) == null ? null : 'other';
-
-  @override
-  Map<String, String> getUnits() =>
-      super.getUnits().map((key, _) => MapEntry(key, 'other'));
-}
-
-class _StringUnitsConfig extends ContextConfig {
-  final List<Map<String, String>> seen = [];
-
-  @override
-  ContextConfig setUnits(Map<String, String> units) {
-    seen.add(Map.of(units));
-    return super.setUnits(units);
-  }
-}
-
-class _CountingMap extends MapBase<String, String> {
-  final Map<String, String> _map = {};
-  int containsCalls = 0;
-
-  @override
-  String? operator [](Object? key) => _map[key];
-  @override
-  void operator []=(String key, String value) => _map[key] = value;
-  @override
-  void clear() => _map.clear();
-  @override
-  Iterable<String> get keys => _map.keys;
-  @override
-  String? remove(Object? key) => _map.remove(key);
-  @override
-  bool containsKey(Object? key) {
-    containsCalls++;
-    return _map.containsKey(key);
   }
 }

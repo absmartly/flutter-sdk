@@ -10,6 +10,8 @@ The ABsmartly Flutter SDK is compatible with:
 
 **Flutter Web:** 2.2.0 assigns web units the same variants as native apps and the other ABsmartly SDKs (numeric UIDs above 2^53 can still differ because the web rounds them through a double; see the CHANGELOG). 2.1 computed a different variant for most units on the web, so most existing web users move to a new variant once and are exposed again. See **Breaking for Flutter Web** in the [CHANGELOG](CHANGELOG.md).
 
+**Upgrading from 2.x:** 3.0 removes the members that the Java and JavaScript SDKs do not have. The [migration guide](https://github.com/absmartly/flutter-sdk/blob/main/MIGRATING.md) lists each one with its replacement.
+
 ## Getting Started
 
 ### Install the SDK
@@ -116,6 +118,10 @@ context.setUnits({
 ```
 
 > **Note:** You cannot override an already set unit type. Create a new context instead.
+
+> **Switchback experiments:** a unit added after a switchback was read does not change that period's variant or exposure: the exposure is published in its own batch with the units it was served with, and the new unit counts from the next period. If none of the switchback's linked units was set at that read, it is resolved again once one is. See [Switchback Experiments](https://github.com/absmartly/flutter-sdk#switchback-experiments) in the repository README.
+>
+> **Re-entrant reads from app callbacks:** a read your code makes while the SDK is still running another one (from an event logger, or from a custom audience deserializer) is served, but the read that follows it has no consistency guarantee: it may or may not queue an exposure. An experiment read from a custom audience deserializer while it is being read may be exposed twice, as in the Java and JavaScript SDKs.
 
 ## Basic Usage
 
@@ -335,6 +341,8 @@ TreatmentBuilder(
   },
 )
 ```
+
+`variant` and `variables` come from the same resolution, so they never span a switchback period boundary. This holds for a context the SDK created. For a class of your own that implements `Context`, `variables` has only the keys no other experiment defines.
 
 ### TreatmentSwitch Widget
 

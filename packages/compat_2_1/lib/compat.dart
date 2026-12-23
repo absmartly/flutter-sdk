@@ -1,8 +1,7 @@
-// Written against the absmartly_sdk 2.1.2 README and public API. It must
-// keep compiling against the published 2.1.2 package; do not use newer APIs.
+// Written against the absmartly_sdk 2.1.2 README and public API, without the
+// members 3.0 removed (see MIGRATING.md); do not use newer APIs.
 // ignore_for_file: avoid_print, unused_local_variable
 import 'dart:async';
-import 'dart:typed_data';
 
 import 'package:absmartly_sdk/absmartly_sdk.dart';
 import 'package:absmartly_sdk/ab_smartly.dart';
@@ -101,32 +100,14 @@ class MyClient implements Client {
   Completer<ContextData> getContextData() => throw UnimplementedError();
   @override
   Completer<void> publish(PublishEvent event) => throw UnimplementedError();
-  @override
-  late String url_;
-  @override
-  late Map<String, String> query_;
-  @override
-  late Map<String, String> headers_;
-  @override
-  late HTTPClient httpClient_;
-  @override
-  ContextDataDeserializer? deserializer_;
-  @override
-  ContextEventSerializer? serializer_;
 }
 
 class MyClientConfig implements ClientConfig {
-  @override
   String? endpoint_;
-  @override
   String? apiKey_;
-  @override
   String? environment_;
-  @override
   String? application_;
-  @override
   ContextDataDeserializer? deserializer_;
-  @override
   ContextEventSerializer? serializer_;
   @override
   String? getEndpoint() => endpoint_;
@@ -162,7 +143,7 @@ class MyClientConfig implements ClientConfig {
 
 class MyConfig extends ABSmartlyConfig {}
 
-// Every public member of the released Context, no noSuchMethod: a member
+// Every 2.1.2 member of Context that 3.0 keeps, no noSuchMethod: a member
 // added to Context breaks this class.
 class MyContext implements Context {
   @override
@@ -235,114 +216,8 @@ class MyContext implements Context {
   Future<void> refresh() => throw UnimplementedError();
   @override
   Future<void> close() => throw UnimplementedError();
-  @override
-  Future<void> flush() => throw UnimplementedError();
-  @override
-  void checkNotClosed() => throw UnimplementedError();
-  @override
-  void checkReady(final bool expectNotClosed) => throw UnimplementedError();
-  @override
-  bool experimentMatches(
-          final Experiment experiment, final Assignment assignment) =>
-      throw UnimplementedError();
-  @override
-  Assignment getAssignment(final String experimentName) =>
-      throw UnimplementedError();
-  @override
-  Assignment? getVariableAssignment(final String key) =>
-      throw UnimplementedError();
-  @override
-  ExperimentVariables? getExperiment(final String experimentName) =>
-      throw UnimplementedError();
-  @override
-  List<ExperimentVariables>? getVariableExperiments(final String key) =>
-      throw UnimplementedError();
-  @override
-  Uint8List getUnitHash(final String unitType, final String unitUID) =>
-      throw UnimplementedError();
-  @override
-  VariantAssigner getVariantAssigner(
-          final String unitType, final Uint8List unitHash) =>
-      throw UnimplementedError();
-  @override
-  void setTimeout() => throw UnimplementedError();
-  @override
-  void clearTimeout() => throw UnimplementedError();
-  @override
-  void setRefreshTimer() => throw UnimplementedError();
-  @override
-  void clearRefreshTimer() => throw UnimplementedError();
-  @override
-  void setData(final ContextData data) => throw UnimplementedError();
-  @override
-  void setDataFailed(exception) => throw UnimplementedError();
-  @override
-  void logEvent(EventType event, dynamic data) => throw UnimplementedError();
-  @override
-  void logError(error) => throw UnimplementedError();
-  @override
-  late Clock clock_;
-  @override
-  int publishDelay_ = 100;
-  @override
-  int refreshInterval_ = 0;
-  @override
-  late ContextEventHandler eventHandler_;
-  @override
-  late ContextDataProvider dataProvider_;
-  @override
-  late VariableParser variableParser_;
-  @override
-  late AudienceMatcher audienceMatcher_;
-  @override
-  late ContextEventLogger? eventLogger_;
-  @override
-  final Map<String, String> units_ = {};
-  @override
-  bool failed_ = false;
-  @override
-  ContextData? data_;
-  @override
-  Map<String, ExperimentVariables> index_ = {};
-  @override
-  Map<String, List<ExperimentVariables>> indexVariables_ = {};
-  @override
-  final Map<String, Uint8List> hashedUnits_ = {};
-  @override
-  final Map<String, VariantAssigner> assigners_ = {};
-  @override
-  final Map<String, Assignment> assignmentCache_ = {};
-  @override
-  final List<Exposure> exposures_ = [];
-  @override
-  final List<GoalAchievement> achievements_ = [];
-  @override
-  final List<Attribute> attributes_ = [];
-  @override
-  final Map<String, int> overrides_ = {};
-  @override
-  final Map<String, int> cassignments_ = {};
-  @override
-  int pendingCount_ = 0;
-  @override
-  bool closing_ = false;
-  @override
-  bool closed_ = false;
-  @override
-  bool refreshing_ = false;
-  @override
-  Completer<void>? readyFuture_;
-  @override
-  Completer<void>? closingFuture_;
-  @override
-  Completer<void>? refreshFuture_;
-  @override
-  Timer? timeout_;
-  @override
-  Timer? refreshTimer_;
 }
 
-// Every public member of the released ABSmartlyConfig.
 class ImplABSmartlyConfig implements ABSmartlyConfig {
   @override
   ABSmartlyConfig setClient(Client client) => this;
@@ -372,10 +247,6 @@ class ImplABSmartlyConfig implements ABSmartlyConfig {
 }
 
 class MyMatcher implements AudienceMatcher {
-  @override
-  late final AudienceDeserializer deserializer_;
-  @override
-  late final JsonExpr jsonExpr_;
   @override
   Result? evaluate(String audience, Map<String, dynamic>? attributes) => null;
 }
@@ -455,19 +326,12 @@ extension AppHoldouts on ContextData {
 }
 
 class ImplContextConfig implements ContextConfig {
-  @override
   Map<String, String> units_ = {};
-  @override
   Map<String, dynamic> attributes_ = {};
-  @override
   Map<String, int> overrides_ = {};
-  @override
   Map<String, int> cassigmnents_ = {};
-  @override
   int publishDelay = 100;
-  @override
   int refreshInterval = 0;
-  @override
   ContextEventLogger? logger_;
   @override
   ContextConfig setUnit(String type, String uid) => this..units_[type] = uid;
@@ -529,33 +393,6 @@ class SubContextConfig extends ContextConfig {
       super.setUnit(unitType, uid);
 }
 
-class SubContext extends Context {
-  SubContext(
-      Clock clock,
-      ContextConfig config,
-      Completer<ContextData> dataFuture,
-      ContextDataProvider dataProvider,
-      ContextEventHandler eventHandler,
-      VariableParser variableParser,
-      AudienceMatcher audienceMatcher,
-      ContextEventLogger? eventLogger)
-      : super(clock, config, dataFuture, dataProvider, eventHandler,
-            variableParser, audienceMatcher, eventLogger);
-
-  Map<String, String>? seenUnits;
-
-  @override
-  void setUnits(Map<String, String> units) {
-    seenUnits = Map.of(units);
-    super.setUnits(units);
-  }
-
-  @override
-  void setUnit(final String unitType, final String uid) {
-    super.setUnit(unitType, uid);
-  }
-}
-
 class Holder {
   late ContextEventHandler h;
   late ABSmartly sdk;
@@ -576,13 +413,13 @@ Future<Map<String, Object?>> run() async {
   final old_cfg.ABSmartlyConfig oldConfig = old_cfg.ABSmartlyConfig.create()
       .setClient(client)
       .setContextEventHandler(MyHandler());
-  final ContextEventHandler? oldHandler = oldConfig.contextEventHandler_;
+  final ContextEventHandler? oldHandler = oldConfig.getContextEventHandler();
   final ABSmartly sdk =
       ABSmartly(sdkConfig..setContextEventLogger(CustomEventLogger()));
-  final ContextEventHandler handler = sdk.contextEventHandler_!;
-  final Client? c = sdk.client_;
+  final ContextEventHandler handler = sdkConfig.getContextEventHandler();
+  final Client c = sdkConfig.getClient();
 
-  final logger = sdk.contextEventLogger_ as CustomEventLogger;
+  final logger = sdkConfig.getContextEventLogger() as CustomEventLogger;
   final ContextConfig contextConfig = ContextConfig.create()
       .setUnit("session_id", "5ebf06d8cb5d8137290c4abb64155584fbdb64d8");
   contextConfig.setContextEventLogger(logger);
@@ -595,8 +432,6 @@ Future<Map<String, Object?>> run() async {
   context.setUnits({"db_user_id": "1000013"});
   final String? uid = context.getUnit("db_user_id");
   final Map<String, String> units = context.getUnits();
-  final Map<String, String> unitsField = context.units_;
-  final Map<String, String> configField = contextConfig.units_;
   final String shouted = context.getUnit("db_user_id")!.shout();
   final List<String> allShouted =
       context.getUnits().values.map((v) => v.shout()).toList();
@@ -647,16 +482,6 @@ Future<Map<String, Object?>> run() async {
       custom: false,
       audienceMismatch: false);
   final Clock clock = Clock.fixed(1);
-  final sub = SubContext(
-      clock,
-      ContextConfig.create().setUnit("session_id", "abc"),
-      Completer<ContextData>()..complete(ContextData()),
-      MyProvider(),
-      MyHandler(),
-      MyParser(),
-      AudienceMatcher(MyDeserializer()),
-      null);
-  await sub.waitUntilReady();
   final m = AudienceMatcher(MyDeserializer());
   final JsonExpr j = JsonExpr();
   final GreaterThenOperator g = GreaterThenOperator();
@@ -669,9 +494,6 @@ Future<Map<String, Object?>> run() async {
     'configUnits': configUnits,
     'uid': uid,
     'units': units,
-    'unitsField': unitsField,
-    'subUnits': sub.seenUnits,
-    'configField': configField,
     'shouted': shouted,
     'appHoldouts': ContextData().holdouts,
     'allShouted': allShouted,
@@ -683,7 +505,7 @@ Future<Map<String, Object?>> run() async {
     'events': logger.seen.map((e) => e.name).toList(),
     'handler': handler.runtimeType.toString(),
     'oldHandler': oldHandler.runtimeType.toString(),
-    'client': c != null,
+    'client': identical(c, client),
     'e': e.name,
     'x': x.toMap(),
     'clock': clock.millis(),
@@ -692,8 +514,9 @@ Future<Map<String, Object?>> run() async {
     'g': g.runtimeType.toString(),
     'l': l.runtimeType.toString(),
     'h': h.length,
-    'default': ABSmartly(ABSmartlyConfig.create().setClient(client))
-        .contextEventHandler_
+    'default': ABSmartlyConfig.create()
+        .setClient(client)
+        .getContextEventHandler()
         .runtimeType
         .toString(),
   };

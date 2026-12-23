@@ -2,13 +2,13 @@ import 'dart:async';
 
 import 'package:absmartly_dart/absmartly_dart.dart';
 import 'package:absmartly_dart/src/internal/context_counters.dart';
+import 'package:mockito/mockito.dart';
 import 'package:test/test.dart';
 
 import 'client_test.mocks.dart';
 
 // Every Dart class is also an interface. These classes implement Client and
-// ClientConfig with exactly the members of the released absmartly_sdk 2.1.2,
-// so this file stops compiling if either class gains a public member and
+// ClientConfig with exactly their public members, so this file stops compiling if either class gains a public member and
 // breaks customer code that implements it.
 class LegacyClient implements Client {
   @override
@@ -17,20 +17,6 @@ class LegacyClient implements Client {
 
   @override
   Completer<void> publish(PublishEvent event) => Completer<void>()..complete();
-
-  @override
-  String url_ = 'https://example.com/context';
-  @override
-  Map<String, String> query_ = const {};
-  @override
-  Map<String, String> headers_ = const {};
-  @override
-  HTTPClient httpClient_ = MockHTTPClient();
-
-  @override
-  ContextDataDeserializer? deserializer_;
-  @override
-  ContextEventSerializer? serializer_;
 }
 
 class LegacyClientConfig implements ClientConfig {
@@ -66,17 +52,11 @@ class LegacyClientConfig implements ClientConfig {
   ClientConfig setContextEventSerializer(ContextEventSerializer serializer) =>
       this..serializer_ = serializer;
 
-  @override
   String? endpoint_;
-  @override
   String? apiKey_;
-  @override
   String? environment_;
-  @override
   String? application_;
-  @override
   ContextDataDeserializer? deserializer_;
-  @override
   ContextEventSerializer? serializer_;
 }
 
@@ -145,7 +125,8 @@ class LegacyExposure implements Exposure {
 }
 
 class SubclassedClient extends Client {
-  SubclassedClient(ClientConfig config) : super(config, MockHTTPClient());
+  SubclassedClient(ClientConfig config, HTTPClient httpClient)
+      : super(config, httpClient);
 }
 
 final Map<String, dynamic> experimentMap = {
@@ -181,6 +162,12 @@ final Map<String, dynamic> exposureMap = {
 };
 
 void main() {
+  Map<String, String> headersOf(Client client, MockHTTPClient http) {
+    client.getContextData().future.ignore();
+    return verify(http.get(any, any, captureAny)).captured.single
+        as Map<String, String>;
+  }
+
   ClientConfig config() => ClientConfig()
       .setEndpoint('https://example.com')
       .setAPIKey('key')
@@ -208,19 +195,21 @@ void main() {
       ..setApplication('website')
       ..setEnvironment('production')
       ..setApplicationVersion('7');
-    final client = Client(legacy, MockHTTPClient());
+    final http = MockHTTPClient();
+    final client = Client(legacy, http);
 
-    expect(client.headers_['X-Application-Version'], '7');
+    expect(headersOf(client, http)['X-Application-Version'], '7');
     expect(client.getApplicationVersion(), '7');
   });
 
   test('a Client subclass keeps the SDK metadata', () {
-    final client = SubclassedClient(config());
+    final http = MockHTTPClient();
+    final client = SubclassedClient(config(), http);
 
     expect(client.getApplication(), 'website');
     expect(client.getEnvironment(), 'production');
     expect(client.getApplicationVersion(), '0');
-    expect(client.headers_['X-Agent'], SdkVersion.agent);
+    expect(headersOf(client, http)['X-Agent'], SdkVersion.agent);
   });
 
   test('a customer Experiment implementation keeps the 2.2 fields', () {
@@ -248,23 +237,6 @@ void main() {
     expect(LegacyExposure().ruleOverride, isFalse);
   });
 
-  test('contexts are created after a 2.1 caller clears client_', () async {
-    final sdk = ABSmartly(ABSmartlyConfig.create(client: LegacyClient()))
-      ..client_ = null;
-    final contextConfig = ContextConfig.create()
-      ..setUnit('session_id', 'abc')
-      ..setPublishDelay(-1)
-      ..setRefreshInterval(0);
-
-    final created = sdk.createContext(contextConfig);
-    await created.waitUntilReady();
-    expect(created.isFailed(), isFalse);
-
-    final prefetched = sdk.createContextWith(contextConfig, ContextData());
-    await prefetched.waitUntilReady();
-    expect(prefetched.isFailed(), isFalse);
-  });
-
   test('a customer model throws at most once, however often it is read', () {
     ContextCounters.reset();
     final exposure = LegacyExposure();
@@ -276,43 +248,64 @@ void main() {
     // Each accessor alone, used twice on a fresh object, probes the private
     // field once through the shared probe. One that probes on its own (a
     // per-access try/catch) records no probe and fails here.
-    final accessors = <String, void Function(Experiment)>{
-      'assignmentRules read': (experiment) {
-        expect(experiment.assignmentRules, isNull);
-        expect(experiment.assignmentRules, isNull);
-      },
-      'assignmentRules write': (experiment) {
-        experiment.assignmentRules = '{}';
-        experiment.assignmentRules = '{}';
-      },
-      'customFieldValues read': (experiment) {
-        expect(experiment.customFieldValues, isNull);
-        expect(experiment.customFieldValues, isNull);
-      },
-      'customFieldValues write': (experiment) {
-        experiment.customFieldValues = null;
-        experiment.customFieldValues = null;
-      },
-      'holdoutIds read': (experiment) {
-        expect(experiment.holdoutIds, isNull);
-        expect(experiment.holdoutIds, isNull);
-      },
-      'holdoutIds write': (experiment) {
-        experiment.holdoutIds = [1];
-        experiment.holdoutIds = [1];
-      },
-      'holdoutType read': (experiment) {
-        expect(experiment.holdoutType, isNull);
-        expect(experiment.holdoutType, isNull);
-      },
-      'holdoutType write': (experiment) {
-        experiment.holdoutType = 'full';
-        experiment.holdoutType = 'full';
-      },
+    void read(Object? Function(Experiment) get) {
+      final experiment = LegacyExperiment();
+      expect(get(experiment), isNull);
+      expect(get(experiment), isNull);
+    }
+
+    void write(void Function(Experiment) set) {
+      final experiment = LegacyExperiment();
+      set(experiment);
+      set(experiment);
+    }
+
+    final accessors = <String, void Function()>{
+      'assignmentRules get': () => read((e) => e.assignmentRules),
+      'assignmentRules set': () => write((e) => e.assignmentRules = '{}'),
+      'customFieldValues get': () => read((e) => e.customFieldValues),
+      'customFieldValues set': () => write((e) => e.customFieldValues = null),
+      'holdoutIds get': () => read((e) => e.holdoutIds),
+      'holdoutIds set': () => write((e) => e.holdoutIds = [1]),
+      'holdoutType get': () => read((e) => e.holdoutType),
+      'holdoutType set': () => write((e) => e.holdoutType = 'full'),
+      'randomizationType get': () => read((e) => e.randomizationType),
+      'randomizationType set': () =>
+          write((e) => e.randomizationType = 'switchback'),
+      'switchbackClusters get': () => read((e) => e.switchbackClusters),
+      'switchbackClusters set': () =>
+          write((e) => e.switchbackClusters = {'user_id': 'city'}),
+      'switchbackClusterValues get': () =>
+          read((e) => e.switchbackClusterValues),
+      'switchbackClusterValues set': () =>
+          write((e) => e.switchbackClusterValues = ['a']),
+      'switchbackStartAt get': () => read((e) => e.switchbackStartAt),
+      'switchbackStartAt set': () => write((e) => e.switchbackStartAt = 0),
+      'switchbackPeriodMs get': () => read((e) => e.switchbackPeriodMs),
+      'switchbackPeriodMs set': () =>
+          write((e) => e.switchbackPeriodMs = 3600000),
+      'switchbackCarryoverDurationMs get': () =>
+          read((e) => e.switchbackCarryoverDurationMs),
+      'switchbackCarryoverDurationMs set': () =>
+          write((e) => e.switchbackCarryoverDurationMs = 0),
+      'switchbackBurnInDurationMs get': () =>
+          read((e) => e.switchbackBurnInDurationMs),
+      'switchbackBurnInDurationMs set': () =>
+          write((e) => e.switchbackBurnInDurationMs = 0),
+      'switchbackBurnOutDurationMs get': () =>
+          read((e) => e.switchbackBurnOutDurationMs),
+      'switchbackBurnOutDurationMs set': () =>
+          write((e) => e.switchbackBurnOutDurationMs = 0),
+      'switchbackDesignType get': () => read((e) => e.switchbackDesignType),
+      'switchbackDesignType set': () =>
+          write((e) => e.switchbackDesignType = 'balanced_block'),
+      'switchbackEstimand get': () => read((e) => e.switchbackEstimand),
+      'switchbackEstimand set': () =>
+          write((e) => e.switchbackEstimand = 'ate'),
     };
     for (final entry in accessors.entries) {
       ContextCounters.reset();
-      entry.value(LegacyExperiment());
+      entry.value();
       expect(ContextCounters.modelFieldProbes, 1, reason: entry.key);
     }
   });

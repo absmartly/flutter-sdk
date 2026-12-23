@@ -6,12 +6,12 @@ import 'context_publisher.dart';
 import 'client.dart';
 
 class DefaultContextPublisher implements ContextPublisher {
-  DefaultContextPublisher(this.client_);
+  DefaultContextPublisher(this._client);
 
-  final Client client_;
+  final Client _client;
 
   @override
   Completer<void> publish(context, PublishEvent event) {
-    return client_.publish(event);
+    return _client.publish(event);
   }
 }

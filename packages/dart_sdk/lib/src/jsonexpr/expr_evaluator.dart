@@ -4,21 +4,21 @@ import 'operator.dart';
 import 'package:collection/collection.dart';
 
 class ExprEvaluator extends Evaluator {
-  static final NumberFormat formatter = NumberFormat.decimalPattern();
+  static final NumberFormat _formatter = NumberFormat.decimalPattern();
 
-  final Map<String, Operator> operators;
-  final Map<String?, dynamic> vars;
+  final Map<String, Operator> _operators;
+  final Map<String?, dynamic> _vars;
 
-  ExprEvaluator(this.operators, this.vars);
+  ExprEvaluator(this._operators, this._vars);
 
   @override
   dynamic evaluate(dynamic expr) {
     if (expr is List) {
-      return operators['and']?.evaluate(this, expr);
+      return _operators['and']?.evaluate(this, expr);
     } else if (expr is Map) {
       final map = expr as Map<String?, dynamic>;
       for (final entry in map.entries) {
-        final op = operators[entry.key];
+        final op = _operators[entry.key];
         if (op != null) {
           return op.evaluate(this, entry.value);
         }
@@ -65,11 +65,11 @@ class ExprEvaluator extends Evaluator {
     } else if (x is bool) {
       return x.toString();
     } else if (x is num) {
-      formatter.maximumFractionDigits = 15;
-      formatter.minimumFractionDigits = 0;
-      formatter.minimumIntegerDigits = 1;
-      formatter.turnOffGrouping();
-      return formatter.format(x);
+      _formatter.maximumFractionDigits = 15;
+      _formatter.minimumFractionDigits = 0;
+      _formatter.minimumIntegerDigits = 1;
+      _formatter.turnOffGrouping();
+      return _formatter.format(x);
     }
     return null;
   }
@@ -78,7 +78,7 @@ class ExprEvaluator extends Evaluator {
   dynamic extractVar(String path) {
     final frags = path.split("/");
 
-    dynamic target = vars;
+    dynamic target = _vars;
 
     for (final frag in frags) {
       dynamic value;

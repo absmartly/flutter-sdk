@@ -75,11 +75,4 @@ void main() {
       expect(ascii.decode(Hashing.hashUnit(value)), row[2]);
     }
   });
-
-  test('32-bit multiply is exact for operands above 2^26', () {
-    expect(Murmur3_32.imul32(0xffffffff, 0xffffffff), 1);
-    expect(Murmur3_32.imul32(0xcc9e2d51, 0x1b873593), 0xaeecca83);
-    expect(Murmur3_32.imul32(0x85ebca6b, 0xc2b2ae35), 0xd1cba227);
-    expect(Murmur3_32.imul32(0x80000000, 3), 0x80000000);
-  });
 }

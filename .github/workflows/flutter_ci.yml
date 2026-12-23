@@ -4,7 +4,7 @@ on:
   push:
     branches: [ main, master, develop ]
   pull_request:
-    branches: [ main, master, develop ]
+    branches: [ main, master, develop, 'feat/**' ]
 
 jobs:
   analyze:
@@ -70,11 +70,12 @@ jobs:
         run: dart test
         working-directory: packages/dart_sdk
 
-      # Flutter web compiles with dart2js, where ints are doubles: assignment
-      # and holdout decisions must match the VM there too. Suites that read
-      # fixtures through dart:io can't run on this platform.
-      - name: Test dart_sdk assignment under dart2js
-        run: dart test -p node test/internal test/context_holdout_test.dart test/nested_close_test.dart
+      # Flutter web compiles with dart2js, where ints are doubles: holdout
+      # decisions must match the VM there too (test/internal runs in
+      # test_web). Suites that read fixtures through dart:io can't run on
+      # this platform.
+      - name: Test dart_sdk holdouts under dart2js
+        run: dart test -p node test/context_holdout_test.dart test/nested_close_test.dart
         working-directory: packages/dart_sdk
 
       - name: Validate dart_sdk package
@@ -93,9 +94,9 @@ jobs:
         run: flutter pub publish --dry-run
         working-directory: packages/flutter_sdk
 
-      # Code written against the published 2.1.2 API must compile and keep its
-      # released behaviour.
-      - name: 2.1.2 source compatibility
+      # Code written against the published 2.1.2 API, without the members 3.0
+      # removed (MIGRATING.md), must compile and keep its released behaviour.
+      - name: 2.x source compatibility
         run: flutter pub get && dart format --output=none --set-exit-if-changed lib test && flutter analyze --no-fatal-infos --no-fatal-warnings && flutter test
         working-directory: packages/compat_2_1
 
@@ -120,20 +121,27 @@ jobs:
         run: dart pub get
         working-directory: packages/dart_sdk
 
-      # Flutter Web runs the SDK compiled to JavaScript, where every number is
-      # a double. These tests check that hashing and assignment give the same
-      # result there as on the VM and in the JavaScript SDK (reference vectors),
-      # plus the numeric UID hash input and assign-rule variants.
-      - name: Test hashing and assignment compiled to JavaScript
+      # On the web an int is a JavaScript number: the hashing, assignment
+      # (reference vectors from the JavaScript SDK, numeric UID hash input,
+      # assign-rule variants), the switchback golden vectors (64-bit seeds and
+      # periods) and the switchback cluster rule must give the VM's results.
+      # These suites do not use dart:io.
+      - name: Test dart_sdk on node and Chrome
         run: >-
-          dart test -p node
-          test/internal/hashing/hashing_platform_test.dart
-          test/internal/hashing/cross_platform_assignment_test.dart
-          test/internal/hashing/md5_test.dart
-          test/internal/hashing/murmur3_32_test.dart
-          test/internal/variant_assigner_test.dart
+          dart test -p node,chrome
+          test/internal
           test/cross_platform_context_test.dart
           test/assignment_rules_platform_test.dart
+          test/context_public_surface_test.dart
+          test/context_slots_test.dart
+          test/context_switchback_test.dart
+          test/context_switchback_cluster_test.dart
+          test/context_switchback_cluster_rule_test.dart
+          test/switchback_model_test.dart
+          test/foreign_context_extensions_test.dart
+          test/publish_model_test.dart
+          test/switchback_served_units_test.dart
+          test/switchback_transition_test.dart
         working-directory: packages/dart_sdk
 
   test_min_sdk:

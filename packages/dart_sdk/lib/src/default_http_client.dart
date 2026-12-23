@@ -8,21 +8,22 @@ import 'package:http/http.dart' as http;
 import 'http_client.dart';
 import 'default_http_client_config.dart';
 
-const int minRetryInterval = 5;
+const int _minRetryInterval = 5;
 
 class DefaultHTTPClient implements HTTPClient {
-  factory DefaultHTTPClient.create(final DefaultHTTPClientConfig config,
-      {http.Client? httpClient}) {
-    return DefaultHTTPClient(config, httpClient: httpClient);
+  factory DefaultHTTPClient.create(final DefaultHTTPClientConfig config) {
+    return DefaultHTTPClient(config);
   }
 
-  late int retryInterval;
-  late int maxRetries;
+  late int _retryInterval;
+  late int _maxRetries;
 
-  late http.Client client;
+  late http.Client _client;
 
-  DefaultHTTPClient(DefaultHTTPClientConfig config, {http.Client? httpClient}) {
-    client = httpClient ??
+  DefaultHTTPClient(DefaultHTTPClientConfig config) : this._(config, null);
+
+  DefaultHTTPClient._(DefaultHTTPClientConfig config, http.Client? httpClient) {
+    _client = httpClient ??
         http_io.IOClient(HttpClient()
           ..maxConnectionsPerHost = 20
           ..connectionTimeout =
@@ -30,29 +31,29 @@ class DefaultHTTPClient implements HTTPClient {
           ..idleTimeout =
               Duration(milliseconds: config.getConnectionKeepAlive()));
 
-    maxRetries = config.getMaxRetries();
-    retryInterval = config.getRetryInterval();
+    _maxRetries = config.getMaxRetries();
+    _retryInterval = config.getRetryInterval();
   }
 
   @override
   Future<Response> get(
       String url, Map<String, String>? query, Map<String, String>? headers) {
-    return makeRequest(url, query, headers, null, "GET");
+    return _makeRequest(url, query, headers, null, "GET");
   }
 
   @override
   Future<Response> post(String url, Map<String, String>? query,
       Map<String, String>? headers, List<int>? body) {
-    return makeRequest(url, query, headers, body, "POST");
+    return _makeRequest(url, query, headers, body, "POST");
   }
 
   @override
   Future<Response> put(String url, Map<String, String>? query,
       Map<String, String>? headers, List<int>? body) {
-    return makeRequest(url, query, headers, body, "PUT");
+    return _makeRequest(url, query, headers, body, "PUT");
   }
 
-  Future<Response> makeRequest(
+  Future<Response> _makeRequest(
     String url,
     Map<String, String>? query,
     Map<String, String>? headers,
@@ -72,14 +73,14 @@ class DefaultHTTPClient implements HTTPClient {
         http.Response response;
         switch (type) {
           case "GET":
-            response = await client.get(
+            response = await _client.get(
               uri,
               headers: headers,
             );
             break;
 
           case "POST":
-            response = await client.post(
+            response = await _client.post(
               uri,
               headers: headers,
               body: body,
@@ -87,7 +88,7 @@ class DefaultHTTPClient implements HTTPClient {
             break;
 
           case "PUT":
-            response = await client.put(
+            response = await _client.put(
               uri,
               headers: headers,
               body: body,
@@ -95,7 +96,7 @@ class DefaultHTTPClient implements HTTPClient {
             break;
 
           default:
-            response = await client.get(
+            response = await _client.get(
               uri,
               headers: headers,
             );
@@ -103,23 +104,24 @@ class DefaultHTTPClient implements HTTPClient {
         }
 
         if (response.statusCode >= 200 && response.statusCode < 300) {
-          return parseHttpResponse(response);
+          return _parseHttpResponse(response);
         }
 
-        if (attempt >= maxRetries ||
+        if (attempt >= _maxRetries ||
             (response.statusCode != 502 && response.statusCode != 503)) {
-          return parseHttpResponse(response);
+          return _parseHttpResponse(response);
         }
       } catch (e) {
-        if (attempt >= maxRetries) {
+        if (attempt >= _maxRetries) {
           rethrow;
         }
       }
 
       final int interval = math.max(
-          0, (2 * (retryInterval - minRetryInterval)) ~/ (1 << maxRetries));
+          0, (2 * (_retryInterval - _minRetryInterval)) ~/ (1 << _maxRetries));
       final Duration delay = Duration(
-          milliseconds: minRetryInterval + (((1 << (attempt - 1)) * interval)));
+          milliseconds:
+              _minRetryInterval + (((1 << (attempt - 1)) * interval)));
 
       await Future.delayed(delay);
     }
@@ -127,11 +129,11 @@ class DefaultHTTPClient implements HTTPClient {
 
   @override
   close() {
-    client.close();
+    _client.close();
   }
 
-  Response parseHttpResponse(http.Response response) {
-    var defaultResponse = DefaultResponse(
+  Response _parseHttpResponse(http.Response response) {
+    var defaultResponse = _DefaultResponse(
         statusCode: response.statusCode,
         statusMessage: response.reasonPhrase,
         contentType: response.headers["content-type"],
@@ -140,8 +142,8 @@ class DefaultHTTPClient implements HTTPClient {
   }
 }
 
-class DefaultResponse implements Response {
-  DefaultResponse({
+class _DefaultResponse implements Response {
+  _DefaultResponse({
     required this.statusCode,
     required this.statusMessage,
     required this.contentType,
@@ -173,3 +175,9 @@ class DefaultResponse implements Response {
     return statusMessage;
   }
 }
+
+/// Test seam: a client sending through [httpClient]. Not exported from the
+/// package.
+DefaultHTTPClient defaultHTTPClientForTest(
+        DefaultHTTPClientConfig config, http.Client httpClient) =>
+    DefaultHTTPClient._(config, httpClient);

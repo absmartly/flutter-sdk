@@ -2,8 +2,6 @@ import 'dart:async';
 import 'dart:typed_data';
 import 'default_http_client.dart';
 import 'client_config.dart';
-import 'default_context_data_serializer.dart';
-import 'default_context_event_serializer.dart';
 import 'default_http_client_config.dart';
 import 'context_data_deserializer.dart';
 import 'context_event_serializer.dart';
@@ -23,23 +21,23 @@ class Client {
   }
 
   Client(ClientConfig config, HTTPClient httpClient) {
-    final String? endpoint = config.endpoint_;
+    final String? endpoint = config.getEndpoint();
 
     if ((endpoint == null) || endpoint.isEmpty) {
       throw ArgumentError("Missing Endpoint configuration");
     }
 
-    final String? apiKey = config.apiKey_;
+    final String? apiKey = config.getAPIKey();
     if ((apiKey == null) || apiKey.isEmpty) {
       throw ArgumentError("Missing APIKey configuration");
     }
 
-    final String? application = config.application_;
+    final String? application = config.getApplication();
     if ((application == null) || application.isEmpty) {
       throw ArgumentError("Missing Application configuration");
     }
 
-    final String? environment = config.environment_;
+    final String? environment = config.getEnvironment();
     if ((environment == null) || environment.isEmpty) {
       throw ArgumentError("Missing Environment configuration");
     }
@@ -48,27 +46,23 @@ class Client {
     _metadata[this] =
         _ClientMetadata(application, environment, applicationVersion);
 
-    url_ = "$endpoint/context";
-    httpClient_ = httpClient;
-    deserializer_ = config.deserializer_;
-    serializer_ = config.serializer_;
+    _url = "$endpoint/context";
+    _httpClient = httpClient;
+    _deserializer = config.getContextDataDeserializer();
+    _serializer = config.getContextEventSerializer();
 
-    deserializer_ ??= DefaultContextDataDeserializer();
-
-    serializer_ ??= DefaultContextEventSerializer();
-
-    headers_ = {
+    _headers = {
       "X-API-Key": apiKey,
       "X-Application": application,
       "X-Environment": environment,
       // The collector parses X-Application-Version as a whole number and
       // rejects the request otherwise, so a version such as "2.4.1" is sent
       // as "0".
-      "X-Application-Version": applicationVersionHeader(applicationVersion),
+      "X-Application-Version": _applicationVersionHeader(applicationVersion),
       "X-Agent": SdkVersion.agent,
     };
 
-    query_ = {
+    _query = {
       "application": application,
       "environment": environment,
     };
@@ -77,13 +71,13 @@ class Client {
   Completer<ContextData> getContextData() {
     Completer<ContextData> dataFuture = Completer<ContextData>();
 
-    httpClient_.get(url_, query_, headers_).then((response) {
+    _httpClient.get(_url, _query, _headers).then((response) {
       final int code = response.getStatusCode() ?? 0;
       if ((code / 100) == 2) {
         final Uint8List content =
             Uint8List.fromList(response.getContent() ?? []);
         final ContextData? data =
-            deserializer_!.deserialize(content, 0, content.length);
+            _deserializer.deserialize(content, 0, content.length);
         if (data != null) {
           dataFuture.complete(data);
         } else {
@@ -103,7 +97,7 @@ class Client {
   // The collector binds X-Application-Version as a Long, so after trimming
   // only 1 to 18 ASCII digits are sent; anything else is sent as "0" (Java
   // Client.applicationVersionHeader).
-  static String applicationVersionHeader(String applicationVersion) {
+  static String _applicationVersionHeader(String applicationVersion) {
     final String trimmed = applicationVersion.trim();
     if (trimmed.isEmpty ||
         trimmed.length > 18 ||
@@ -116,9 +110,9 @@ class Client {
   Completer<void> publish(final PublishEvent event) {
     Completer<void> publishFuture = Completer<void>();
 
-    var content = serializer_?.serialize(event);
+    var content = _serializer.serialize(event);
 
-    httpClient_.put(url_, null, headers_, content).then((response) {
+    _httpClient.put(_url, null, _headers, content).then((response) {
       final int code = response.getStatusCode() ?? 0;
       if ((code / 100) == 2) {
         publishFuture.complete();
@@ -133,13 +127,13 @@ class Client {
     return publishFuture;
   }
 
-  late final String url_;
-  late final Map<String, String> query_;
-  late final Map<String, String> headers_;
-  late final HTTPClient httpClient_;
+  late final String _url;
+  late final Map<String, String> _query;
+  late final Map<String, String> _headers;
+  late final HTTPClient _httpClient;
 
-  ContextDataDeserializer? deserializer_;
-  ContextEventSerializer? serializer_;
+  late final ContextDataDeserializer _deserializer;
+  late final ContextEventSerializer _serializer;
 }
 
 // Client is implementable by customers, so the configuration it keeps for the

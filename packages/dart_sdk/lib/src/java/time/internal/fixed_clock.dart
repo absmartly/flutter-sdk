@@ -1,12 +1,12 @@
 import '../clock.dart';
 
 class FixedClock extends Clock {
-  int mills;
+  int _mills;
 
-  FixedClock(this.mills);
+  FixedClock(this._mills);
 
   @override
   int millis() {
-    return mills;
+    return _mills;
   }
 }

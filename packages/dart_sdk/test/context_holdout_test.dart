@@ -204,15 +204,16 @@ void main() {
     jsonExpr = CountingJsonExpr();
   });
 
-  Context create(ContextConfig config, ContextData data) {
+  Context create(ContextConfig config, ContextData data,
+      {int publishDelay = -1}) {
     return Context.create(
         clock,
-        config..setPublishDelay(-1),
+        config..setPublishDelay(publishDelay),
         Completer<ContextData>()..complete(data),
         dataProvider,
         publisher,
         DefaultVariableParser(),
-        AudienceMatcher(DefaultAudienceDeserializer(), jsonExpr: jsonExpr),
+        audienceMatcherForTest(DefaultAudienceDeserializer(), jsonExpr),
         logger);
   }
 
@@ -264,9 +265,13 @@ void main() {
     ]));
 
     expect(context.peekTreatment('exp_holdout_in'), 0);
-    expect(context.getAssignment('exp_holdout_in').exposed, isFalse);
+    expect(context.getPendingCount(), 0);
     context.getTreatment('exp_holdout_in');
-    expect(context.getAssignment('exp_holdout_in').exposed, isTrue);
+    expect(context.getPendingCount(), 1);
+    // Exposed, though it records nothing: a warm read scans no holdouts.
+    ContextCounters.reset();
+    context.getTreatment('exp_holdout_in');
+    expect(ContextCounters.holdoutExposureScans, 0);
 
     await expectPublished(context, [holdoutExposure(11, 'holdout_a', 0)]);
   });
@@ -566,9 +571,9 @@ void main() {
         ]));
 
     expect(context.getTreatment('exp_holdout_custom_cache'), 0);
-    final first = context.getAssignment('exp_holdout_custom_cache');
+    ContextCounters.reset();
     expect(context.getTreatment('exp_holdout_custom_cache'), 0);
-    expect(context.getAssignment('exp_holdout_custom_cache'), same(first));
+    expect(ContextCounters.slowAssignmentLookups, 0);
     expect(context.getPendingCount(), 1);
   });
 
@@ -929,7 +934,7 @@ void main() {
 
       logger.onExposure = (exposure) {
         if (exposure.id == 1) {
-          context.setData(contextDataOf([
+          ContextProbe(context).install(contextDataOf([
             newHoldout(11, 'holdout_h', holdoutASeedHi, holdoutASeedLo,
                 iteration: 2)
           ], [
@@ -1052,13 +1057,11 @@ void main() {
 
       expect(context.getTreatment('exp_exposed_before_unit'), 2);
       expect(context.getPendingCount(), 1);
-      final exposed = context.getAssignment('exp_exposed_before_unit');
 
       context.setUnit('user_id', uid);
 
       expect(context.getTreatment('exp_exposed_before_unit'), 2);
       expect(context.getPendingCount(), 1);
-      expect(context.getAssignment('exp_exposed_before_unit'), same(exposed));
     });
 
     test('setUnitForUnrelatedUnitTypeDoesNotEvictExposedAssignment', () async {
@@ -1160,11 +1163,9 @@ void main() {
             unit: 'user_id', fullOnVariant: 2, holdoutIds: [11])
       ]));
 
-      final retained = context.getAssignment('exp_detached_suppressed');
+      expect(context.peekTreatment('exp_detached_suppressed'), 2);
       context.setUnit('user_id', uid);
       expect(context.getTreatment('exp_detached_suppressed'), 0);
-      expect(context.getAssignment('exp_detached_suppressed'),
-          isNot(same(retained)));
       expect(context.getTreatment('exp_detached_suppressed'), 0);
       expect(context.getPendingCount(), 1);
 
@@ -1187,7 +1188,7 @@ void main() {
             unit: 'user_id', fullOnVariant: 2, holdoutIds: [11])
       ]));
 
-      context.getAssignment('exp_detached_retry');
+      context.peekTreatment('exp_detached_retry');
       context.setUnit('user_id', uid);
 
       expect(context.getTreatment('exp_detached_retry'), 2);
@@ -1214,7 +1215,7 @@ void main() {
             unit: 'user_id', fullOnVariant: 2, holdoutIds: [11])
       ]));
 
-      expect(context.getAssignment('exp_detached_variant').variant, 2);
+      expect(context.peekTreatment('exp_detached_variant'), 2);
       context.setUnit('user_id', uid);
 
       expect(context.getTreatment('exp_detached_variant'), 0);
@@ -1227,7 +1228,7 @@ void main() {
         newExperiment(2, 'exp_second', fullOnVariant: 1),
         newExperiment(3, 'exp_settled', fullOnVariant: 1),
       ]));
-      final retained = context.getAssignment('exp_settled');
+      expect(context.peekTreatment('exp_settled'), 1);
 
       for (final iteration in [2, 3]) {
         await refreshWith(
@@ -1241,7 +1242,6 @@ void main() {
       }
 
       expect(context.getTreatment('exp_settled'), 1);
-      expect(context.getAssignment('exp_settled'), isNot(same(retained)));
       expect(context.getPendingCount(), 1);
     });
 
@@ -1267,7 +1267,7 @@ void main() {
       final context =
           await readyWithoutUnits(contextDataOf([holdout], [original()]));
 
-      context.getAssignment('exp_detached_variable_old');
+      context.peekTreatment('exp_detached_variable_old');
       context.setUnit('user_id', uid);
 
       await refreshWith(
@@ -1289,10 +1289,10 @@ void main() {
       await expectPublished(
           context,
           [
-            exposure(1, 'exp_detached_variable_winner', 1,
-                unit: 'user_id', fullOn: true),
             holdoutExposure(11, 'holdout_detached_variable', 1,
                 unit: 'user_id'),
+            exposure(1, 'exp_detached_variable_winner', 1,
+                unit: 'user_id', fullOn: true),
           ],
           unit: 'user_id');
     });
@@ -1712,27 +1712,28 @@ void main() {
     test('variablePathHoldoutExposureSchedulesFlushWithoutAnyOtherEvent',
         () async {
       final context = await create(
-          ContextConfig.create()..setUnit(unitType, uid),
-          contextDataOf([
-            newHoldout(11, 'holdout_flush', holdoutASeedHi, holdoutASeedLo)
-          ], [
-            newExperiment(1, 'exp_var_flush_suppressed', holdoutIds: [11])
-              ..variants[1].config = '{"flush_key":"from_suppressed"}',
-            newExperiment(2, 'exp_var_flush_assigned')
-              ..variants[1].config = '{"flush_key":"from_assigned"}',
-          ])).waitUntilReady();
-      context.publishDelay_ = 100;
+              ContextConfig.create()..setUnit(unitType, uid),
+              contextDataOf([
+                newHoldout(11, 'holdout_flush', holdoutASeedHi, holdoutASeedLo)
+              ], [
+                newExperiment(1, 'exp_var_flush_suppressed', holdoutIds: [11])
+                  ..variants[1].config = '{"flush_key":"from_suppressed"}',
+                newExperiment(2, 'exp_var_flush_assigned')
+                  ..variants[1].config = '{"flush_key":"from_assigned"}',
+              ]),
+              publishDelay: 100)
+          .waitUntilReady();
       expect(context.getTreatment('exp_var_flush_assigned'), normalVariant);
-      context.clearTimeout();
-      expect(context.timeout_, isNull);
+      ContextProbe(context).cancelTimeout();
+      expect(ContextProbe(context).hasTimeout, isFalse);
 
       expect(context.getVariableValue('flush_key', 'default'), 'from_assigned');
 
       expect(context.getPendingCount(), 2);
-      expect(context.timeout_, isNotNull);
-      context.clearTimeout();
+      expect(ContextProbe(context).hasTimeout, isTrue);
+      ContextProbe(context).cancelTimeout();
     });
-    test('a held-out fallback beats an assigned candidate lacking the key',
+    test('an assigned candidate lacking the key beats a held-out one',
         () async {
       final context = await ready(
           contextDataOf([
@@ -1747,9 +1748,9 @@ void main() {
           unitId: uidNotHeldOut);
 
       expect(context.peekTreatment('exp_sparse_banner'), 0);
-      expect(context.peekVariableValue('banner', 'default'), 'control');
+      expect(context.peekVariableValue('banner', 'default'), 'default');
       expect(context.getPendingCount(), 0);
-      expect(context.getVariableValue('banner', 'default'), 'control');
+      expect(context.getVariableValue('banner', 'default'), 'default');
 
       await expectPublished(
           context,
@@ -1760,7 +1761,7 @@ void main() {
           unitId: uidNotHeldOut);
     });
 
-    test('an assigned candidate lacking a covered key passes to the next one',
+    test('an assigned candidate lacking a covered key gives the default',
         () async {
       final context = await ready(
           contextDataOf([
@@ -1774,15 +1775,9 @@ void main() {
           ]),
           unitId: uidNotHeldOut);
 
-      expect(context.getVariableValue('banner', 'default'), 'control');
+      expect(context.getVariableValue('banner', 'default'), 'default');
 
-      await expectPublished(
-          context,
-          [
-            exposure(1, 'exp_sparse_first', 0),
-            exposure(2, 'exp_dense_second', 0),
-            holdoutExposure(11, 'holdout_b', 1),
-          ],
+      await expectPublished(context, [exposure(1, 'exp_sparse_first', 0)],
           unitId: uidNotHeldOut);
     });
 
@@ -1831,7 +1826,8 @@ void main() {
       }
     });
 
-    test('an out-of-range override on a covered key is skipped', () async {
+    test('an out-of-range override on a covered key gives the default',
+        () async {
       for (final variant in [5, -1]) {
         publisher.events.clear();
         final context = await ready(contextDataOf([
@@ -1843,11 +1839,14 @@ void main() {
         ]));
         context.setOverride('exp_out_of_range', variant);
 
-        expect(context.peekVariableValue('color', 'default'), 'treatment');
-        expect(context.getVariableValue('color', 'default'), 'treatment');
+        expect(context.peekVariableValue('color', 'default'), 'default');
+        expect(context.getVariableValue('color', 'default'), 'default');
 
-        await expectPublished(
-            context, [exposure(2, 'exp_in_range', normalVariant)]);
+        await expectPublished(context, [
+          holdoutExposure(11, 'holdout_b', 1),
+          exposure(1, 'exp_out_of_range', variant,
+              assigned: false, overridden: true),
+        ]);
       }
     });
 
@@ -1864,7 +1863,7 @@ void main() {
       expect(context.getVariableValue('color', 'default'), 'treatment');
     });
 
-    test('a rule-won held-out candidate lacking the key is no fallback',
+    test('a rule-won held-out candidate lacking the key gives the default',
         () async {
       final context = await ready(contextDataOf([
         newHoldout(11, 'holdout_a', holdoutASeedHi, holdoutASeedLo)
@@ -1877,8 +1876,8 @@ void main() {
       ]));
       context.setAttribute('country', 'US');
 
-      expect(context.peekVariableValue('shared', 'default'), 'plain_control');
-      expect(context.getVariableValue('shared', 'default'), 'plain_control');
+      expect(context.peekVariableValue('shared', 'default'), 'default');
+      expect(context.getVariableValue('shared', 'default'), 'default');
     });
 
     test('the first held-out candidate is the fallback', () async {
@@ -1912,7 +1911,7 @@ void main() {
       expect(context.getVariableValue('shared', 'default'), 'default');
     });
 
-    test('an overridden held-out candidate lacking the key is no fallback',
+    test('an overridden held-out candidate lacking the key gives the default',
         () async {
       final context = await ready(contextDataOf([
         newHoldout(11, 'holdout_a', holdoutASeedHi, holdoutASeedLo)
@@ -1924,7 +1923,7 @@ void main() {
       ]));
       context.setOverride('exp_held_overridden', 1);
 
-      expect(context.getVariableValue('shared', 'default'), 'plain_control');
+      expect(context.getVariableValue('shared', 'default'), 'default');
     });
   });
 
@@ -1971,19 +1970,20 @@ void main() {
         () async {
       logger.throwOn = (_) => true;
       final context = await create(
-          ContextConfig.create()..setUnit(unitType, uid),
-          contextDataOf([
-            newHoldout(11, 'holdout_a', holdoutASeedHi, holdoutASeedLo)
-          ], [
-            newExperiment(1, 'exp_stranded_flush', holdoutIds: [11])
-          ])).waitUntilReady();
-      context.publishDelay_ = 100;
+              ContextConfig.create()..setUnit(unitType, uid),
+              contextDataOf([
+                newHoldout(11, 'holdout_a', holdoutASeedHi, holdoutASeedLo)
+              ], [
+                newExperiment(1, 'exp_stranded_flush', holdoutIds: [11])
+              ]),
+              publishDelay: 100)
+          .waitUntilReady();
 
       expect(context.getTreatment('exp_stranded_flush'), 0);
 
       expect(context.getPendingCount(), 1);
-      expect(context.timeout_, isNotNull);
-      context.clearTimeout();
+      expect(ContextProbe(context).hasTimeout, isTrue);
+      ContextProbe(context).cancelTimeout();
     });
 
     test('a holdout exposure is queued before the logger sees it', () async {
@@ -2206,30 +2206,7 @@ void main() {
       expect(data.experiments.single.holdoutIds, [2]);
     });
 
-    test('variable reads on holdout-free data never look up holdout keys',
-        () async {
-      ContextCounters.reset();
-      final experiments = [
-        withVariables(newExperiment(1, 'exp_free'), 'color')
-      ];
-      final free = await ready(contextDataOf(null, experiments));
-
-      expect(free.peekVariableValue('color', 'default'), 'treatment');
-      expect(free.getVariableValue('color', 'default'), 'treatment');
-      expect(ContextCounters.holdoutKeyLookups, 0);
-
-      final covered = await ready(contextDataOf([
-        newHoldout(11, 'holdout_b', holdoutBSeedHi, holdoutBSeedLo)
-      ], [
-        withVariables(
-            newExperiment(1, 'exp_covered', holdoutIds: [11]), 'color')
-      ]));
-      expect(covered.getVariableValue('color', 'default'), 'treatment');
-      expect(ContextCounters.holdoutKeyLookups, 1);
-    });
-
-    test('an uncovered key keeps the released selection next to a covered key',
-        () async {
+    test('a key follows the same rule with and without a holdout', () async {
       final partial = newExperiment(2, 'exp_free_partial')
         ..variants = [
           ExperimentVariant(name: 'A', config: '{"free":"control"}'),
@@ -2255,13 +2232,11 @@ void main() {
       final context = await ready(contextDataOf([
         newHoldout(11, 'holdout_b', holdoutBSeedHi, holdoutBSeedLo)
       ], [
-        newExperiment(1, 'exp_sparse', holdoutIds: [11])
-          ..variants[0].config = '{"k":"a0"}',
-        withVariables(newExperiment(2, 'exp_dense'), 'k'),
+        withVariables(newExperiment(1, 'exp_winner', holdoutIds: [11]), 'k'),
       ]));
       Future<void>? closing;
       logger.onExposure = (exposure) {
-        if (exposure.id == 1) {
+        if (exposure.id == 11) {
           closing ??= context.close();
         }
       };
@@ -2272,11 +2247,8 @@ void main() {
       // The first batch went out before the read finished; close kept
       // draining until the rest was sent.
       expect(publisher.events.map((event) => event.exposures).toList(), [
-        [exposure(1, 'exp_sparse', normalVariant)],
-        [
-          holdoutExposure(11, 'holdout_b', 1),
-          exposure(2, 'exp_dense', normalVariant),
-        ],
+        [holdoutExposure(11, 'holdout_b', 1)],
+        [exposure(1, 'exp_winner', normalVariant)],
       ]);
       expect(context.getPendingCount(), 0);
       expect(context.isClosed(), isTrue);
@@ -2299,7 +2271,7 @@ void main() {
         return null;
       };
       logger.onExposure = (exposure) {
-        if (exposure.id == 1) {
+        if (exposure.id == 11) {
           context.publish();
         }
       };
@@ -2307,34 +2279,36 @@ void main() {
       expect(context.getVariableValue('k', 'default'), 'treatment');
       await closing!.timeout(const Duration(seconds: 2));
 
-      expect(held.events.map((event) => event.exposures), [
-        [exposure(1, 'exp_winner', normalVariant)],
-        [holdoutExposure(11, 'holdout_b', 1)],
-      ]);
-      expect(context.getPendingCount(), 0);
+      // The close sent once, before the read queued its winner; the context
+      // sends that before it closes.
+      expect(context.getPendingCount(), 1);
       expect(context.isClosing(), isTrue);
       held.deliveries[0].complete();
       await Future<void>.delayed(Duration.zero);
+      expect(held.events.map((event) => event.exposures), [
+        [holdoutExposure(11, 'holdout_b', 1)],
+        [exposure(1, 'exp_winner', normalVariant)],
+      ]);
+      expect(context.getPendingCount(), 0);
       expect(context.isClosed(), isTrue);
     });
 
     for (final reentrant in ['publish', 'close']) {
       test('a publisher awaiting a re-entrant $reentrant completes', () async {
-        final context = await ready(contextDataOf([], [
-          newExperiment(1, 'exp_one'),
-        ]));
-        final awaiting = ControlledPublisher()
+        late final Context context;
+        publisher = ControlledPublisher()
           ..onPublish = (call) => call == 1
               ? (reentrant == 'publish' ? context.publish() : context.close())
               : null;
-        publisher = awaiting;
-        context.eventHandler_ = awaiting;
+        context = await ready(contextDataOf([], [
+          newExperiment(1, 'exp_one'),
+        ]));
         context.getTreatment('exp_one');
 
         await context.publish().timeout(const Duration(seconds: 2));
         await context.close().timeout(const Duration(seconds: 2));
 
-        expect(awaiting.events, hasLength(1));
+        expect(publisher.events, hasLength(1));
         expect(context.isClosed(), isTrue);
       });
     }
@@ -2390,21 +2364,26 @@ void main() {
       final context = await ready(contextDataOf([
         newHoldout(11, 'holdout_b', holdoutBSeedHi, holdoutBSeedLo)
       ], [
-        newExperiment(1, 'exp_sparse', holdoutIds: [11])
-          ..variants[0].config = '{"k":"a0"}',
+        withVariables(
+            newExperiment(1, 'exp_mismatch', holdoutIds: [11])
+              ..audienceStrict = true
+              ..audience = ageAudience,
+            'k'),
         withVariables(newExperiment(2, 'exp_removed'), 'k'),
       ]));
+      context.setAttribute('age', 5);
       logger.onExposure = (exposure) {
-        if (exposure.id == 1) {
-          context.setData(contextDataOf([], []));
+        if (exposure.id == 11) {
+          ContextProbe(context).install(contextDataOf([], []));
         }
       };
 
       expect(context.getVariableValue('k', 'default'), 'default');
 
       await expectPublished(context, [
-        exposure(1, 'exp_sparse', normalVariant),
         holdoutExposure(11, 'holdout_b', 1),
+      ], attributes: [
+        Attribute(name: 'age', value: 5, setAt: now)
       ]);
     });
 
@@ -2427,8 +2406,8 @@ void main() {
       expect(context.getVariableValue('k', 'default'), 'two');
 
       await expectPublished(context, [
-        exposure(1, 'exp_override', 2, assigned: false, overridden: true),
         holdoutExposure(11, 'holdout_b', 1),
+        exposure(1, 'exp_override', 2, assigned: false, overridden: true),
       ]);
     });
 
@@ -2561,9 +2540,9 @@ void main() {
       expect(context.getVariableValue('color', 'default'), 'treatment');
 
       await expectPublished(context, [
+        holdoutExposure(11, 'holdout_rules_suppression', 0),
         exposure(1, 'exp_holdout_rules', 1,
             assigned: false, ruleOverride: true),
-        holdoutExposure(11, 'holdout_rules_suppression', 0),
       ], attributes: [
         Attribute(name: 'country', value: 'US', setAt: now)
       ]);
@@ -2804,15 +2783,15 @@ void main() {
       expect(context.getVariableValue('color', 'default'), 'treatment');
       await expectPublished(context, [
         holdoutExposure(11, 'holdout_a', 0),
-        exposure(2, 'exp_assigned', normalVariant),
         holdoutExposure(12, 'holdout_b', 1),
+        exposure(2, 'exp_assigned', normalVariant),
       ]);
     });
 
-    test('a covered candidate passed over before setUnit stays pinned',
+    test('a covered candidate passed over before setUnit is assigned after it',
         () async {
-      // JS exposes every covered candidate a variable read passes over, so a
-      // later setUnit does not re-randomize it.
+      // Passing over a candidate does not expose it (Java, JS), so nothing pins
+      // it to its decision without the unit.
       final context = await readyWithoutUnits(contextDataOf([
         newHoldout(11, 'holdout_a', holdoutBSeedHi, holdoutBSeedLo,
             unit: 'user_id')
@@ -2823,18 +2802,50 @@ void main() {
       ]));
 
       expect(context.getVariableValue('color', 'default'), 'default');
-      expect(context.getPendingCount(), 1);
+      expect(context.getPendingCount(), 0);
 
       context.setUnit('user_id', uid);
 
-      expect(context.getTreatment('exp_var_late'), 0);
-      expect(context.getVariableValue('color', 'default'), 'default');
-      await expectPublished(context,
-          [exposure(1, 'exp_var_late', 0, unit: 'user_id', assigned: false)],
+      expect(context.getTreatment('exp_var_late'), normalVariant);
+      expect(context.getVariableValue('color', 'default'), 'treatment');
+      await expectPublished(
+          context,
+          [
+            exposure(1, 'exp_var_late', normalVariant, unit: 'user_id'),
+            holdoutExposure(11, 'holdout_a', 1, unit: 'user_id'),
+          ],
           unit: 'user_id');
     });
 
-    test('a covered candidate passed over is exposed once with its holdouts',
+    test('a winner lacking a covered key is exposed alone, with the default',
+        () async {
+      for (final covered in [false, true]) {
+        publisher.events.clear();
+        final context = await ready(contextDataOf([
+          newHoldout(11, 'holdout_b', holdoutBSeedHi, holdoutBSeedLo)
+        ], [
+          newExperiment(1, 'exp_first', holdoutIds: covered ? [11] : null)
+            ..variants[0].config = '{"k":"a0"}'
+            ..variants[1].config = '{"other":1}',
+          withVariables(newExperiment(2, 'exp_second'), 'k'),
+        ]));
+
+        expect(context.getVariableKeys()['k'], ['exp_first', 'exp_second']);
+        expect(context.peekVariableValue('k', 'default'), 'default');
+        expect(context.getPendingCount(), 0);
+        expect(context.getVariableValue('k', 'default'), 'default');
+        expect(context.getVariableValue('k', 'default'), 'default');
+        // What TreatmentBuilder shows: the experiment's own variables.
+        expect(exposedTreatmentWithVariables(context, 'exp_first').value,
+            {'other': 1});
+        await expectPublished(context, [
+          if (covered) holdoutExposure(11, 'holdout_b', 1),
+          exposure(1, 'exp_first', normalVariant),
+        ]);
+      }
+    });
+
+    test('a covered candidate passed over fires its holdouts once, not itself',
         () async {
       final context = await ready(contextDataOf([
         newHoldout(11, 'holdout_a', holdoutBSeedHi, holdoutBSeedLo),
@@ -2851,7 +2862,6 @@ void main() {
       expect(context.getVariableValue('color', 'default'), 'treatment');
       expect(context.getVariableValue('color', 'default'), 'treatment');
       await expectPublished(context, [
-        exposure(1, 'exp_mismatch', 0, assigned: false, audienceMismatch: true),
         holdoutExposure(11, 'holdout_a', 1),
         exposure(2, 'exp_assigned', normalVariant),
       ], attributes: [
@@ -2875,7 +2885,7 @@ void main() {
         ..iteration = 2
         ..seedHi = holdoutASeedHi
         ..seedLo = holdoutASeedLo;
-      context.setData(contextDataOf([
+      ContextProbe(context).install(contextDataOf([
         holdout
       ], [
         newExperiment(1, 'exp_reused', holdoutIds: [11])

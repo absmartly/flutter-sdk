@@ -48,9 +48,13 @@ flutter pub get
 dart pub get
 ```
 
+### Upgrading from 2.x
+
+3.0 removes the members that the Java and JavaScript SDKs do not have, such as `Context.getExperiment` and the fields ending in `_`, and `Context` can no longer be extended. Code that uses only the APIs in this README keeps compiling. [MIGRATING.md](MIGRATING.md) lists every removed member with its replacement, and the [CHANGELOG](CHANGELOG.md) the behaviour changes.
+
 ### Upgrading from 2.1
 
-2.2.0 keeps the 2.1 API: code written for `absmartly_sdk` 2.1 compiles unchanged, including deep imports such as `package:absmartly_sdk/context.dart`; `absmartly_sdk.dart` exports the same names as in 2.1. New code imports `package:absmartly_sdk/absmartly.dart`, which exports the whole API (`ClientConfig`, `ContextConfig`, `Treatment`, …). A few observable behaviours follow the cross-SDK contract now; see the [CHANGELOG](CHANGELOG.md) under **Changed** for who is affected (the versioned `X-Agent`, `ruleOverride` in exposures, `application`/`environment` in audiences, headers on the context fetch, audience re-evaluation after `setAttribute`).
+Read the 3.0 changes above first. 2.2.0 kept the 2.1 API and its import paths. New code imports `package:absmartly_sdk/absmartly.dart`, which exports the whole API (`ClientConfig`, `ContextConfig`, `Treatment`, …). Since 2.2.0 a few observable behaviours follow the cross-SDK contract; see the [CHANGELOG](CHANGELOG.md) under **Changed** for who is affected (the versioned `X-Agent`, `ruleOverride` in exposures, `application`/`environment` in audiences, headers on the context fetch, audience re-evaluation after `setAttribute`).
 
 **Flutter Web:** 2.2.0 assigns web units the same variants as native apps and the other ABsmartly SDKs (numeric UIDs above 2^53 can still differ because the web rounds them through a double; see the CHANGELOG). 2.1 computed a different variant for most units on the web, so most existing web users move to a new variant once and are exposed again. See **Breaking for Flutter Web** in the [CHANGELOG](CHANGELOG.md).
 
@@ -217,7 +221,7 @@ await context.refresh();
 
 You can add additional units to a context by calling the `setUnit()` or `setUnits()` methods. These methods may be used, for example, when a user logs in to your application and you want to use the new unit type in the context.
 
-Please note, you cannot override an already set unit type as that would be a change of identity and would throw an exception. In this case, you must create a new context instead. The `setUnit()` and `setUnits()` methods can be called before the context is ready.
+Please note, you cannot override an already set unit type as that would be a change of identity and would throw an exception. In this case, you must create a new context instead. The `setUnit()` and `setUnits()` methods can be called before the context is ready. A unit linked by a switchback experiment's cluster map can be added later too; see **Units added later** under **Switchback Experiments**.
 
 ```dart
 context.setUnit("db_user_id", "1000013");
@@ -298,6 +302,24 @@ A holdout keeps a share of units out of a group of experiments. The context payl
 - Each holdout publishes its own exposure, once per unit type, the first time a covered experiment is read with `getTreatment` or `getVariableValue`. Peek methods publish nothing.
 - `setOverride` and a matching assignment rule win over a holdout. The holdout's exposure is still published.
 - A unit's arm is kept until the holdout's iteration changes.
+
+### Switchback Experiments
+
+A switchback experiment (`randomizationType: "switchback"` in the context payload) is randomized over *clusters* and time instead of over units. The cluster is the value of a context attribute, for example a store's region, and the cluster's variant changes on a fixed time grid. Every unit in the same cluster sees the same variant within a period. The SDK serves it the way the ABsmartly Collector does; there is no API to call.
+
+- `switchbackClusters` maps unit types to attribute paths, in the order the payload lists them. For each linked unit type set on the context, the SDK reads the attribute at its path (`geo/city`, `items/0/city`, a quoted segment `'a/b'` is a literal key; a `.` makes the path unreadable). The first unit with a value serves the experiment, and that value is the cluster key. Exposures are published under that unit.
+- A cluster value is a non-empty string as-is, or a whole-number integer as its decimal text (`17` keys the cluster `"17"`). Floating-point numbers (including `3.0`), booleans, maps, lists, empty strings and `null` give no value. **On the web** (Flutter web, `dart2js`) `3.0` and `3` are the same number, so `3.0` keys the cluster `"3"` there. The key is the number as it is published, so on the web a number published in float form (`-0.0`, `1e+21`) gives no value.
+- Only attributes you set with `setAttribute` are read, and only those set at or before the moment of the call. The configured application and environment names are not cluster sources. The Collector, though, fills a missing or null `application`, `application_version` or `environment` attribute from the request, so if a cluster path reads one of them, set it explicitly with its value (do not leave it unset or null).
+- No linked unit set: the experiment does not apply. No value, two units with different values, or a value outside `switchbackClusterValues`: control (variant 0), and nothing is published. Only `setOverride` still applies.
+- Otherwise the usual order applies: `setOverride`, assignment rules (a `split` rule hashes the serving unit), a strict audience mismatch, full-on, then traffic (on the serving unit) and `setCustomAssignment`, then the period's draw. Before `switchbackStartAt`, or when the schedule cannot be served, the draw gives control and publishes nothing. Holdouts never apply to a switchback.
+- Each retained period slot is exposed once, the first time it is read with `getTreatment` or `getVariableValue`. Revalidation (for example a changed audience or traffic) can replace a slot and expose again, and re-entering an evicted period can expose again. At most two periods plus a pre-start slot are kept. The cluster is read once per period slot, so a `setAttribute` later in the period takes effect in the next one. A slot also keeps the variables it was first served with: a refresh that changes only them takes effect in the next period, as in the Java and JavaScript SDKs. The exposure is stamped with the time of the exposing read, as in the Java SDK, unless an attribute set since the slot read its cluster would make the Collector re-read another cluster at that time; then it carries the time the cluster was read, so the Collector records it under the cluster that was served. This cannot help when the attribute was set in the same millisecond as the read.
+- **Caller constraint:** set a switchback's cluster attributes before the first read of the experiment and keep them stable, and keep the device clock monotonic within a period. The Collector re-reads the cluster from the attributes in the publish request, at the exposure's time, so a cluster attribute changed during a period, or a clock that goes back to before the cluster was read, can leave an exposure the Collector records under another cluster or does not record at all.
+- **Units added later:** a unit added with `setUnit` after a switchback was read (for example a `user_id` set at login) does not change or drop that period's exposure. The exposure is published first, in its own batch with the units it was served with, on the first publish and on a retry; the other events follow with the current units. That `publish()` calls the publisher, and logs `publish`, once per batch, and a batch that fails holds back the ones after it, also from a `publish()` the publisher makes meanwhile. The period keeps its variant, and the new unit counts from the next period. If the switchback was read before any of its linked units was set, it is resolved again once one is.
+- The serving unit's UID is hashed for the traffic draw and a `split` rule like any unit UID, so the numeric-UID caveat under **Flutter Web** above applies: pass an integer UID above 2^53 as a string when it must bucket the same in every SDK.
+- **Re-entrant reads from app callbacks:** a read your code makes while the SDK is still running another one (from an event logger, or from a custom audience deserializer) is served, but the read that follows it has no consistency guarantee: it may or may not queue an exposure. An experiment read from a custom audience deserializer while it is being read may be exposed twice, as in the Java and JavaScript SDKs.
+- Exposures and the publish payload have no new fields. Attributes are published with their timestamps as before, because the Collector re-reads the cluster from them.
+
+The switchback fields are available on `Experiment` (`randomizationType`, `switchbackClusters`, `switchbackStartAt`, `switchbackPeriodMs`, ...). Releases before this one ignore them and serve a switchback experiment as a sticky unit experiment, so upgrade every SDK that serves switchback experiments.
 
 ### Custom Assignments
 
@@ -433,6 +455,8 @@ TreatmentBuilder(
   },
 )
 ```
+
+`variant` and `variables` come from the same resolution, so they never span a switchback period boundary. This holds for a context the SDK created. For a class of your own that implements `Context`, `variables` has only the keys no other experiment defines.
 
 ### TreatmentSwitch Widget
 

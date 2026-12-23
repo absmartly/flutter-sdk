@@ -1,5 +1,12 @@
+import 'package:absmartly_dart/src/context.dart';
 import 'package:absmartly_dart/src/context_config.dart';
+import 'package:absmartly_dart/src/context_event_logger.dart';
 import 'package:test/test.dart';
+
+class _Logger implements ContextEventLogger {
+  @override
+  void handleEvent(Context context, EventType event, dynamic data) {}
+}
 
 void main() {
   group('ContextConfig', () {
@@ -75,6 +82,16 @@ void main() {
     test('setRefreshInterval', () {
       final config = ContextConfig.create().setRefreshInterval(999);
       expect(config.getRefreshInterval(), equals(999));
+    });
+
+    test('setContextEventLogger', () {
+      final logger = _Logger();
+      final config = ContextConfig.create()..setContextEventLogger(logger);
+      expect(config.getContextEventLogger(), same(logger));
+      expect(
+          ContextConfig.create(contextEventLogger: logger)
+              .getContextEventLogger(),
+          same(logger));
     });
   });
 

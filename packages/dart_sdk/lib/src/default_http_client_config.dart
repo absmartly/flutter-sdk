@@ -25,63 +25,63 @@ class DefaultHTTPClientConfig {
     return config;
   }
 
-  int getConnectTimeout() => connectTimeout_;
+  int getConnectTimeout() => _connectTimeout;
 
   DefaultHTTPClientConfig setConnectTimeout(final int connectTimeoutMs) {
-    connectTimeout_ = connectTimeoutMs;
+    _connectTimeout = connectTimeoutMs;
     return this;
   }
 
-  int getConnectionKeepAlive() => connectionKeepAlive_;
+  int getConnectionKeepAlive() => _connectionKeepAlive;
 
   DefaultHTTPClientConfig setConnectionKeepAlive(
       final int connectionKeepAliveMs) {
-    connectionKeepAlive_ = connectionKeepAliveMs;
+    _connectionKeepAlive = connectionKeepAliveMs;
     return this;
   }
 
   int getConnectionRequestTimeout() {
-    return connectionRequestTimeout_;
+    return _connectionRequestTimeout;
   }
 
   DefaultHTTPClientConfig setConnectionRequestTimeout(
       final int connectionRequestTimeoutMs) {
-    connectionRequestTimeout_ = connectionRequestTimeoutMs;
+    _connectionRequestTimeout = connectionRequestTimeoutMs;
     return this;
   }
 
   int getMaxRetries() {
-    return maxRetries_;
+    return _maxRetries;
   }
 
   DefaultHTTPClientConfig setMaxRetries(final int maxRetries) {
-    maxRetries_ = maxRetries;
+    _maxRetries = maxRetries;
     return this;
   }
 
   int getRetryInterval() {
-    return retryInterval_;
+    return _retryInterval;
   }
 
   DefaultHTTPClientConfig setRetryInterval(final int retryIntervalMs) {
-    retryInterval_ = retryIntervalMs;
+    _retryInterval = retryIntervalMs;
     return this;
   }
 
   HTTPVersionPolicy getHTTPVersionPolicy() {
-    return httpVersionPolicy_;
+    return _httpVersionPolicy;
   }
 
   DefaultHTTPClientConfig setHTTPVersionPolicy(
       final HTTPVersionPolicy httpVersionPolicy) {
-    httpVersionPolicy_ = httpVersionPolicy;
+    _httpVersionPolicy = httpVersionPolicy;
     return this;
   }
 
-  int connectTimeout_ = 3000;
-  int connectionKeepAlive_ = 30000;
-  int connectionRequestTimeout_ = 1000;
-  int retryInterval_ = 333;
-  int maxRetries_ = 5;
-  HTTPVersionPolicy httpVersionPolicy_ = HTTPVersionPolicy.negotiate;
+  int _connectTimeout = 3000;
+  int _connectionKeepAlive = 30000;
+  int _connectionRequestTimeout = 1000;
+  int _retryInterval = 333;
+  int _maxRetries = 5;
+  HTTPVersionPolicy _httpVersionPolicy = HTTPVersionPolicy.negotiate;
 }

@@ -15,6 +15,8 @@ The ABsmartly Dart SDK is compatible with Dart 3.4.0 and later.
 
 **Flutter Web:** 2.2.0 assigns web units the same variants as native apps and the other ABsmartly SDKs (numeric UIDs above 2^53 can still differ because the web rounds them through a double; see the CHANGELOG). 2.1 computed a different variant for most units on the web, so most existing web users move to a new variant once and are exposed again. See **Breaking for Flutter Web** in the [CHANGELOG](CHANGELOG.md).
 
+**Upgrading from 2.x:** 3.0 removes the members that the Java and JavaScript SDKs do not have. The [migration guide](https://github.com/absmartly/flutter-sdk/blob/main/MIGRATING.md) lists each one with its replacement.
+
 ## Installation
 
 Add to your `pubspec.yaml`:
@@ -207,6 +209,10 @@ await context.refresh();
 You can add additional units to a context by calling `setUnit()` or `setUnits()`. For example, when a user logs in, you may want to add a user-level unit to the context. Note that **you cannot override an already set unit type** as that would be a change of identity, and will throw an exception. In this case, you must create a new context instead.
 
 The `setUnit()` and `setUnits()` methods can be called before the context is ready.
+
+**Switchback experiments:** a unit added after a switchback was read does not change that period's variant or exposure: the exposure is published in its own batch with the units it was served with, and the new unit counts from the next period. If none of the switchback's linked units was set at that read, it is resolved again once one is. See [Switchback Experiments](https://github.com/absmartly/flutter-sdk#switchback-experiments) in the repository README.
+
+**Re-entrant reads from app callbacks:** a read your code makes while the SDK is still running another one (from an event logger, or from a custom audience deserializer) is served, but the read that follows it has no consistency guarantee: it may or may not queue an exposure. An experiment read from a custom audience deserializer while it is being read may be exposed twice, as in the Java and JavaScript SDKs.
 
 ```dart
 context.setUnit("db_user_id", "1000013");

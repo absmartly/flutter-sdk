@@ -31,7 +31,7 @@ import 'ab_smartly_test.mocks.dart';
 ])
 void main() {
   group('ABSmartly', () {
-    late Client client;
+    late MockClient client;
     late ABSmartlyConfig config;
     setUp(() {
       client = MockClient();
@@ -55,8 +55,6 @@ void main() {
     });
 
     test('createContext', () async {
-      final config = ABSmartlyConfig.create().setClient(client);
-
       final contextData = ContextData();
       final dataCompleter = Completer<ContextData>();
       dataCompleter.complete(contextData);
@@ -64,9 +62,9 @@ void main() {
       final mockDataProvider = MockDefaultContextDataProvider();
       when(mockDataProvider.getContextData()).thenReturn(dataCompleter);
 
-      final absmartly = ABSmartly(config);
-
-      absmartly.contextDataProvider_ = mockDataProvider;
+      final absmartly = ABSmartly(ABSmartlyConfig.create()
+          .setClient(client)
+          .setContextDataProvider(mockDataProvider));
 
       final contextConfig = ContextConfig.create()
         ..setUnit('user_id', '1234567');
@@ -76,9 +74,6 @@ void main() {
       expect(context, isA<Context>());
 
       verify(mockDataProvider.getContextData()).called(1);
-
-      expect(absmartly.contextDataProvider_, isA<DefaultContextDataProvider>());
-      expect(absmartly.contextEventHandler_, isA<DefaultContextEventHandler>());
 
       await context.waitUntilReady();
 
@@ -94,8 +89,9 @@ void main() {
       final mockDataProvider = MockContextDataProvider();
       when(mockDataProvider.getContextData()).thenReturn(dataCompleter);
 
-      final absmartly = ABSmartly(config);
-      absmartly.contextDataProvider_ = mockDataProvider;
+      final absmartly = ABSmartly(ABSmartlyConfig.create()
+          .setClient(client)
+          .setContextDataProvider(mockDataProvider));
 
       final result = absmartly.getContextData();
 
@@ -103,53 +99,120 @@ void main() {
       verify(mockDataProvider.getContextData()).called(1);
     });
 
-    test('createContextWithCustomImpls', () async {
-      final mockDataProvider = MockContextDataProvider();
-      final mockEventHandler = MockContextEventHandler();
-      final mockEventLogger = MockContextEventLogger();
-      final mockVariableParser = MockVariableParser();
-      final mockAudienceDeserializer = MockAudienceDeserializer();
+    // Full-on arm 1 of 'exp_parsed' has the wire variable 1. The strict audience
+    // of 'exp_filtered' accepts everyone, so its full-on arm 1 is served.
+    ContextData wireData() => ContextData.fromMap({
+          'experiments': [
+            for (final name in ['exp_parsed', 'exp_filtered'])
+              {
+                'id': name == 'exp_parsed' ? 1 : 2,
+                'name': name,
+                'unitType': 'session_id',
+                'iteration': 1,
+                'seedHi': 1,
+                'seedLo': 2,
+                'split': [0.5, 0.5],
+                'trafficSeedHi': 1,
+                'trafficSeedLo': 2,
+                'trafficSplit': [0.0, 1.0],
+                'fullOnVariant': 1,
+                'applications': [],
+                'variants': [
+                  {'name': 'A', 'config': null},
+                  {'name': 'B', 'config': '{"$name.arm":1}'},
+                ],
+                'audienceStrict': name == 'exp_filtered',
+                'audience': name == 'exp_filtered'
+                    ? '{"filter":[{"value":true}]}'
+                    : null,
+              }
+          ]
+        });
+    Completer<ContextData> fetched() => Completer()..complete(wireData());
+    ContextConfig contextConfig() => ContextConfig.create()
+      ..setUnit('session_id', 'u')
+      ..setPublishDelay(-1);
+    // The SDK has two ways to create a context; each passes the collaborators.
+    final Map<String, Context Function(ABSmartly)> creators = {
+      'createContext': (sdk) => sdk.createContext(contextConfig()),
+      'createContextWith': (sdk) =>
+          sdk.createContextWith(contextConfig(), wireData()),
+    };
 
-      final contextData = ContextData();
-      final dataCompleter = Completer<ContextData>();
-      dataCompleter.complete(contextData);
-      when(mockDataProvider.getContextData()).thenReturn(dataCompleter);
+    for (final creator in creators.entries) {
+      test('createContextWithCustomImpls (${creator.key})', () async {
+        final provider = MockContextDataProvider();
+        final publisher = MockContextEventHandler();
+        final logger = MockContextEventLogger();
+        final parser = MockVariableParser();
+        final deserializer = MockAudienceDeserializer();
+        when(provider.getContextData()).thenAnswer((_) => fetched());
+        when(publisher.publish(any, any))
+            .thenAnswer((_) => Completer<void>()..complete());
+        when(parser.parse(any, any, any, any))
+            .thenReturn({'exp_parsed.arm': 42});
+        when(deserializer.deserialize(any, any, any)).thenReturn({
+          'filter': [
+            {'value': false}
+          ]
+        });
 
-      final customConfig = ABSmartlyConfig.create()
-          .setClient(client)
-          .setContextDataProvider(mockDataProvider)
-          .setContextEventHandler(mockEventHandler)
-          .setContextEventLogger(mockEventLogger)
-          .setVariableParser(mockVariableParser)
-          .setAudienceDeserializer(mockAudienceDeserializer);
+        final context = creator.value(ABSmartly(ABSmartlyConfig.create()
+            .setClient(client)
+            .setContextDataProvider(provider)
+            .setContextEventHandler(publisher)
+            .setContextEventLogger(logger)
+            .setVariableParser(parser)
+            .setAudienceDeserializer(deserializer)));
+        await context.waitUntilReady();
 
-      final absmartly = ABSmartly(customConfig);
+        expect(context.getVariableValue('exp_parsed.arm', 0), 42);
+        expect(context.getTreatment('exp_filtered'), 0);
+        await context.refresh();
+        await context.close();
 
-      expect(absmartly.contextDataProvider_, equals(mockDataProvider));
-      expect(absmartly.contextEventHandler_, equals(mockEventHandler));
-      expect(absmartly.contextEventLogger_, equals(mockEventLogger));
-      expect(absmartly.variableParser_, equals(mockVariableParser));
-      expect(absmartly.audienceDeserializer_, equals(mockAudienceDeserializer));
+        verify(provider.getContextData())
+            .called(creator.key == 'createContext' ? 2 : 1);
+        verify(publisher.publish(context, any)).called(1);
+        expect(verify(logger.handleEvent(context, captureAny, any)).captured, [
+          EventType.ready,
+          EventType.exposure,
+          EventType.exposure,
+          EventType.refresh,
+          EventType.publish,
+          EventType.close
+        ]);
+        verifyNever(client.getContextData());
+        verifyNever(client.publish(any));
+      });
 
-      final contextConfig = ContextConfig.create();
-      final context = absmartly.createContext(contextConfig);
+      test('the default collaborators (${creator.key})', () async {
+        when(client.getContextData()).thenAnswer((_) => fetched());
+        when(client.publish(any))
+            .thenAnswer((_) => Completer<void>()..complete());
 
-      expect(context, isA<Context>());
-      verify(mockDataProvider.getContextData()).called(1);
+        final context = creator.value(ABSmartly(config));
+        await context.waitUntilReady();
+
+        expect(context.getVariableValue('exp_parsed.arm', 0), 1);
+        expect(context.getTreatment('exp_filtered'), 1);
+        await context.refresh();
+        await context.close();
+
+        verify(client.getContextData())
+            .called(creator.key == 'createContext' ? 2 : 1);
+        verify(client.publish(any)).called(1);
+      });
+    }
+
+    test('the config creates a default data provider when none is set', () {
+      expect(
+          config.getContextDataProvider(), isA<DefaultContextDataProvider>());
     });
 
-    test(
-        'ABSmartly constructor creates default contextDataProvider when getContextDataProvider() returns null',
-        () {
-      expect(ABSmartly(config).contextDataProvider_,
-          isA<DefaultContextDataProvider>());
-    });
-
-    test(
-        'ABSmartly constructor creates default contextEventHandler when getContextEventHandler() returns null',
-        () {
-      expect(ABSmartly(config).contextEventHandler_,
-          isA<DefaultContextEventHandler>());
+    test('the config creates a default event handler when none is set', () {
+      expect(
+          config.getContextEventHandler(), isA<DefaultContextEventHandler>());
     });
 
     test('ABSmartly createContext returns a valid Context object', () async {

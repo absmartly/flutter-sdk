@@ -5,6 +5,21 @@ import 'package:absmartly_sdk/http_client.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+class _Response implements Response {
+  _Response(this.content);
+
+  final List<int> content;
+
+  @override
+  int getStatusCode() => 200;
+  @override
+  String getStatusMessage() => 'OK';
+  @override
+  String getContentType() => 'application/json; charset=utf-8';
+  @override
+  List<int> getContent() => content;
+}
+
 // Serves a raw JSON context payload so the SDK's own Client and
 // DefaultContextDataDeserializer parse it, exactly as on a live fetch.
 class _JsonHTTPClient implements HTTPClient {
@@ -12,11 +27,8 @@ class _JsonHTTPClient implements HTTPClient {
 
   final String body;
 
-  Response _ok(String content) => DefaultResponse(
-        statusCode: 200,
-        statusMessage: 'OK',
-        contentType: 'application/json; charset=utf-8',
-        content: utf8.encode(content),
+  Response _ok(String content) => _Response(
+        utf8.encode(content),
       );
 
   @override

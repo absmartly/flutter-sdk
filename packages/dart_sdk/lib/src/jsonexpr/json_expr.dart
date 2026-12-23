@@ -20,7 +20,7 @@ import 'operators/value_operator.dart';
 import 'operators/var_operator.dart';
 
 class JsonExpr {
-  static final Map<String, Operator> operators = {
+  static final Map<String, Operator> _operators = {
     'and': AndCombinator(),
     'or': OrCombinator(),
     'value': ValueOperator(),
@@ -43,13 +43,13 @@ class JsonExpr {
   };
 
   bool evaluateBooleanExpr(dynamic expr, Map<String?, dynamic> vars) {
-    final evaluator = ExprEvaluator(operators, vars);
+    final evaluator = ExprEvaluator(_operators, vars);
 
     return evaluator.booleanConvert(evaluator.evaluate(expr));
   }
 
   dynamic evaluateExpr(dynamic expr, Map<String?, dynamic> vars) {
-    final evaluator = ExprEvaluator(operators, vars);
+    final evaluator = ExprEvaluator(_operators, vars);
 
     return evaluator.evaluate(expr);
   }
