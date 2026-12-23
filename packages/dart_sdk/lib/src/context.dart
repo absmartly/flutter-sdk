@@ -602,6 +602,7 @@ class Context {
     }
 
     Completer<void>? closing = _closingFuture;
+    final bool starts = closing == null;
     if (closing == null) {
       _clearRefreshTimer();
 
@@ -610,10 +611,7 @@ class Context {
         _logEvent(EventType.close, null);
         return Future.value();
       }
-    }
 
-    final bool starts = closing == null;
-    if (closing == null) {
       closing = Completer<void>();
       _closingFuture = closing;
       // A close started inside the publisher returns another future, so its
@@ -775,10 +773,8 @@ class Context {
   // next one. A batch that fails is put back with all those after it.
   void _sendNext(final _Flush flush) {
     final List<SwitchbackUnit>? served = _servedUnitsDiffer(flush.exposures);
-    bool sent(final Exposure exposure) {
-      final List<SwitchbackUnit>? own = _servedUnits[exposure];
-      return served == null || (own != null && own.length == served.length);
-    }
+    bool sent(final Exposure exposure) =>
+        served == null || _servedUnits[exposure]?.length == served.length;
 
     final List<Exposure> exposures = flush.exposures.where(sent).toList();
     final List<GoalAchievement> achievements =
@@ -2236,11 +2232,11 @@ class _SwitchbackGrid {
       return true;
     }
     ContextCounters.switchbackGridComparisons++;
-    return const ListEquality().equals(clusterEntries, other.clusterEntries) &&
-        const ListEquality().equals(clusterValues, other.clusterValues) &&
-        startAt == other.startAt &&
+    return startAt == other.startAt &&
         periodMs == other.periodMs &&
-        designType == other.designType;
+        designType == other.designType &&
+        const ListEquality().equals(clusterEntries, other.clusterEntries) &&
+        const ListEquality().equals(clusterValues, other.clusterValues);
   }
 
   static List<String?>? _copyClusters(final Map<String, String?>? value) =>
