@@ -1299,6 +1299,9 @@ void main() {
       expect(config.getUnitValue('m'), equals(8));
       config.getUnits().remove('m');
       expect(config.getUnitValue('m'), isNull);
+      config.setUnit('q', 125.75);
+      config.getUnits().clear();
+      expect(config.getUnitValue('q'), isNull);
     });
 
     test('contextSetUnitValuesPreservesNumericUid', () {

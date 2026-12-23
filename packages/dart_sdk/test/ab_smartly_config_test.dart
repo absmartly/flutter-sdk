@@ -3,6 +3,7 @@ import 'package:absmartly_dart/src/client.dart';
 import 'package:absmartly_dart/src/context_data_provider.dart';
 import 'package:absmartly_dart/src/context_event_handler.dart';
 import 'package:absmartly_dart/src/context_event_logger.dart';
+import 'package:absmartly_dart/src/default_audience_deserializer.dart';
 import 'package:absmartly_dart/src/variable_parser.dart';
 import 'package:test/test.dart';
 import 'package:mockito/annotations.dart';
@@ -36,6 +37,25 @@ void main() {
       expect(config.getVariableParser(), equals(parser));
     });
 
+    test('setContextEventLogger', () {
+      final logger = MockContextEventLogger();
+      final config = ABSmartlyConfig.create().setContextEventLogger(logger);
+      expect(config.getContextEventLogger(), equals(logger));
+    });
+
+    test('setAudienceDeserializer', () {
+      final deserializer = DefaultAudienceDeserializer();
+      expect(
+          ABSmartlyConfig.create()
+              .setAudienceDeserializer(deserializer)
+              .getAudienceDeserializer(),
+          same(deserializer));
+      expect(
+          ABSmartlyConfig.create(audienceDeserializer: deserializer)
+              .getAudienceDeserializer(),
+          same(deserializer));
+    });
+
     test('setAll', () {
       final handler = MockContextEventHandler();
       final provider = MockContextDataProvider();
@@ -52,6 +72,7 @@ void main() {
       expect(config.getContextEventHandler(), equals(handler));
       expect(config.getVariableParser(), equals(parser));
       expect(config.getClient(), equals(client));
+      expect(config.getContextEventLogger(), equals(eventlogger));
     });
   });
 

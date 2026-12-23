@@ -74,6 +74,27 @@ void main() {
       ]);
     });
 
+    test('getContextData reads the response with the configured deserializer',
+        () async {
+      final httpClient = MockHTTPClient();
+      final deserializer = MockContextDataDeserializer();
+      final data = ContextData();
+      final bytes = [1, 2, 3];
+      when(httpClient.get(any, any, any))
+          .thenAnswer((_) => getByteResponse(bytes));
+      when(deserializer.deserialize(bytes, 0, 3)).thenReturn(data);
+      final client = Client(
+          ClientConfig()
+              .setEndpoint('https://example.com')
+              .setAPIKey('test-api-key')
+              .setApplication('website')
+              .setEnvironment('dev')
+              .setContextDataDeserializer(deserializer),
+          httpClient);
+
+      expect(await client.getContextData().future, same(data));
+    });
+
     test('publish', () async {
       final httpClient = MockHTTPClient();
       final ser = MockContextEventSerializer();

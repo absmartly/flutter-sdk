@@ -250,8 +250,8 @@ void main() {
     // per-access try/catch) records no probe and fails here.
     void read(Object? Function(Experiment) get) {
       final experiment = LegacyExperiment();
-      get(experiment);
-      get(experiment);
+      expect(get(experiment), isNull);
+      expect(get(experiment), isNull);
     }
 
     void write(void Function(Experiment) set) {

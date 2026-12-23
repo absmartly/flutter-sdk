@@ -268,6 +268,10 @@ void main() {
     expect(context.getPendingCount(), 0);
     context.getTreatment('exp_holdout_in');
     expect(context.getPendingCount(), 1);
+    // Exposed, though it records nothing: a warm read scans no holdouts.
+    ContextCounters.reset();
+    context.getTreatment('exp_holdout_in');
+    expect(ContextCounters.holdoutExposureScans, 0);
 
     await expectPublished(context, [holdoutExposure(11, 'holdout_a', 0)]);
   });

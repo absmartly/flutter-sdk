@@ -712,6 +712,45 @@ void main() {
     expect([for (final e in capture.exposures) e.eligible], [true, false]);
   });
 
+  test('a warm switchback read compares no grid after an equal refresh',
+      () async {
+    Experiment of(String cluster) => sb(2, hour)
+      ..fullOnVariant = 1
+      ..switchbackClusterValues = [clusterKey, cluster];
+    final context = await create([of('Faro')]);
+    int comparisons() {
+      ContextCounters.reset();
+      for (int i = 0; i < 3; ++i) {
+        context.getTreatment('exp_sb');
+      }
+      return ContextCounters.switchbackGridComparisons;
+    }
+
+    expect(comparisons(), 0);
+    await refresh(context, [of('Faro')..audience = anyone]);
+    expect(comparisons(), 0);
+    expect(ids(), [1]);
+    await refresh(context, [of('Porto')]);
+    expect(comparisons(), 0);
+    expect(ids(), [1, 1]);
+  });
+
+  test('the period just read is kept, whatever period is dropped', () async {
+    final context = await create([sb(2, hour)..fullOnVariant = 1]);
+    int exposuresAt(int period) {
+      clock.now = anchor + period * hour + 10;
+      capture.exposures.clear();
+      context.getTreatment('exp_sb');
+      return capture.exposures.length;
+    }
+
+    expect([1, 2].map(exposuresAt), [1, 1]);
+    // An older period takes the place of the older one kept.
+    expect([0, 0, 2, 1].map(exposuresAt), [1, 0, 0, 1]);
+    // A newer one too.
+    expect([3, 3, 2, 1].map(exposuresAt), [1, 0, 0, 1]);
+  });
+
   test('a unit set before the anchor resolves the slot again', () async {
     clock.now = anchor - 1;
     final context =

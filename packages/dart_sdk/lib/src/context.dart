@@ -616,7 +616,6 @@ class Context {
     if (closing == null) {
       closing = Completer<void>();
       _closingFuture = closing;
-      _closing = true;
       // A close started inside the publisher returns another future, so its
       // failure must not surface as unhandled when no caller awaits this one.
       closing.future.then((_) {}, onError: (_) {});
@@ -659,7 +658,6 @@ class Context {
           });
 
       (queued == null ? drain() : queued.then((_) => drain())).then((_) {
-        _closing = false;
         _closingFuture = null;
         _nestedClose = null;
         _closed = true;
@@ -674,7 +672,6 @@ class Context {
         // queued, so close() can be retried. Automatic refresh stays off,
         // even when data is installed later (2.1 closed the context here),
         // until a successful explicit refresh().
-        _closing = false;
         _closingFuture = null;
         _nestedClose = null;
         _closeFailed = true;
@@ -780,7 +777,7 @@ class Context {
     final List<SwitchbackUnit>? served = _servedUnitsDiffer(flush.exposures);
     bool sent(final Exposure exposure) {
       final List<SwitchbackUnit>? own = _servedUnits[exposure];
-      return served == null || (own != null && _sameUnits(own, served));
+      return served == null || (own != null && own.length == served.length);
     }
 
     final List<Exposure> exposures = flush.exposures.where(sent).toList();
@@ -852,23 +849,18 @@ class Context {
       ];
 
   // The units of the first of [exposures] served with units other than the
-  // current ones, or null when there is none.
+  // current ones, or null when there is none. Units are only ever added, and a
+  // set UID never changes, so two readings of them differ exactly when their
+  // numbers of units do.
   List<SwitchbackUnit>? _servedUnitsDiffer(final List<Exposure> exposures) {
-    List<SwitchbackUnit>? current;
     for (final Exposure exposure in exposures) {
       final List<SwitchbackUnit>? served = _servedUnits[exposure];
-      if (served != null && !_sameUnits(served, current ??= _currentUnits())) {
+      if (served != null && served.length != _units.length) {
         return served;
       }
     }
     return null;
   }
-
-  // Units are only ever added, and a set UID never changes, so two readings of
-  // them differ exactly when their numbers of units do.
-  static bool _sameUnits(
-          final List<SwitchbackUnit> a, final List<SwitchbackUnit> b) =>
-      a.length == b.length;
 
   void _checkNotClosed() {
     if (_closed) {
@@ -1071,11 +1063,8 @@ class Context {
       epoch.periods.sort();
     }
     while (epoch.periods.length > _switchbackRetainedPeriods) {
-      int evicted = epoch.periods.first;
-      if (evicted == periodIndex) {
-        evicted = epoch.periods[1];
-      }
-      epoch.periods.remove(evicted);
+      final int evicted =
+          epoch.periods.removeAt(epoch.periods.first == periodIndex ? 1 : 0);
       _assignmentCache.remove(_switchbackCacheKey(experimentName, evicted));
     }
   }
@@ -1834,8 +1823,14 @@ class Context {
       final _ExperimentVariables experimentVariables = _ExperimentVariables();
       experimentVariables.data = experiment;
       if (experiment.randomizationType == _randomizationSwitchback) {
+        // An equal grid keeps the previous object, so cached assignments still
+        // match it by identity and warm reads never compare its lists.
         final _SwitchbackGrid grid = _SwitchbackGrid(experiment);
-        experimentVariables._grid = grid;
+        final _SwitchbackGrid? previousGrid = _index[experiment.name]?._grid;
+        experimentVariables._grid =
+            (previousGrid != null && previousGrid.equals(grid))
+                ? previousGrid
+                : grid;
         experimentVariables._switchbackSources =
             SwitchbackServing.sources(experiment.switchbackClusters);
         experimentVariables._switchbackServable =
@@ -1968,7 +1963,6 @@ class Context {
   final Map<String, Uint8List> _hashedUnits = {};
   final Map<String, VariantAssigner> _assigners = {};
   final Map<String, _Assignment> _assignmentCache = {};
-  // How many times data was installed.
   int _installs = 0;
   // Per name, the slot of a switchback before its anchor or with an unservable
   // schedule. Kept apart from [_assignmentCache], whose bare names hold unit
@@ -2008,7 +2002,6 @@ class Context {
   // Events a flush took from the queue and has not handed to the publisher yet.
   int _heldCount = 0;
   int _attrsSeq = 0;
-  bool _closing = false;
   bool _closed = false;
   bool _refreshing = false;
   // The flush whose batch the publisher is being called with.
@@ -2019,6 +2012,7 @@ class Context {
   bool _explicitRefresh = false;
   Completer<void>? _readyFuture;
   Completer<void>? _closingFuture;
+  bool get _closing => _closingFuture != null;
   // The result of the first close() made inside the publisher while closing.
   Future<void>? _nestedClose;
   Completer<void>? _refreshFuture;
@@ -2231,13 +2225,23 @@ class _SwitchbackGrid {
   final int? periodMs;
   final String? designType;
 
-  bool sameAs(final _SwitchbackGrid other) =>
-      identical(this, other) ||
-      (const ListEquality().equals(clusterEntries, other.clusterEntries) &&
-          const ListEquality().equals(clusterValues, other.clusterValues) &&
-          startAt == other.startAt &&
-          periodMs == other.periodMs &&
-          designType == other.designType);
+  bool equals(final _SwitchbackGrid other) =>
+      id == other.id &&
+      iteration == other.iteration &&
+      unitType == other.unitType &&
+      sameAs(other);
+
+  bool sameAs(final _SwitchbackGrid other) {
+    if (identical(this, other)) {
+      return true;
+    }
+    ContextCounters.switchbackGridComparisons++;
+    return const ListEquality().equals(clusterEntries, other.clusterEntries) &&
+        const ListEquality().equals(clusterValues, other.clusterValues) &&
+        startAt == other.startAt &&
+        periodMs == other.periodMs &&
+        designType == other.designType;
+  }
 
   static List<String?>? _copyClusters(final Map<String, String?>? value) =>
       value == null

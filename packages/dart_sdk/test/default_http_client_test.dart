@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:absmartly_dart/src/default_http_client.dart';
@@ -277,6 +278,30 @@ void main() {
 
       expect(response.getStatusCode(), equals(200));
       verify(mockHttpClient.get(any, headers: anyNamed('headers'))).called(2);
+    });
+
+    test('waits for the configured interval between retries', () async {
+      Future<List<int>> delays(int retryInterval) async {
+        final retrying = defaultHTTPClientForTest(
+            DefaultHTTPClientConfig()
+                .setMaxRetries(2)
+                .setRetryInterval(retryInterval),
+            mockHttpClient);
+        when(mockHttpClient.get(any, headers: anyNamed('headers')))
+            .thenAnswer((_) async => http.Response('Bad Gateway', 502));
+        final List<int> waited = [];
+        await runZoned(
+            () => retrying.get('https://example.com/api/posts', null, null),
+            zoneSpecification: ZoneSpecification(
+                createTimer: (self, parent, zone, duration, callback) {
+          waited.add(duration.inMilliseconds);
+          return parent.createTimer(zone, Duration.zero, callback);
+        }));
+        return waited;
+      }
+
+      expect(await delays(205), [105]);
+      expect(await delays(2005), [1005]);
     });
 
     test('throws after max retries on connection error', () async {
