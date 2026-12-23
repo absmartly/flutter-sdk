@@ -89,6 +89,12 @@ class CountingJsonExpr extends JsonExpr {
   }
 }
 
+// An app's own matcher, which knows audiences but not assignment rules.
+class _AppMatcher implements AudienceMatcher {
+  @override
+  Result? evaluate(String audience, Map<String, dynamic>? attributes) => null;
+}
+
 void main() {
   late List<int> contextBytes;
   late MockContextDataProvider dataProvider;
@@ -164,6 +170,26 @@ void main() {
 
   List<Exposure> exposures(Context context) =>
       ContextProbe(context).exposures.where((e) => e.name == exp).toList();
+
+  test("rules apply with an app's own AudienceMatcher", () async {
+    final context = Context.create(
+        clock,
+        ContextConfig.create()..setUnit('session_id', sessionId),
+        Completer<ContextData>()
+          ..complete(data('{"rules":[{"name":"US","type":"assign",'
+              '"conditions":{"and":[{"eq":[{"var":"country"},{"value":"US"}]}]},'
+              '"environments":[],"variant":1}]}')),
+        dataProvider,
+        eventHandler,
+        DefaultVariableParser(),
+        _AppMatcher(),
+        null);
+    await context.waitUntilReady();
+    expect(context.peekTreatment(exp), 2);
+    context.setAttribute('country', 'US');
+    expect(context.getTreatment(exp), 1);
+    expect(exposures(context).single.ruleOverride, isTrue);
+  });
 
   final rulesData = () => data(rules([assign('US Internal Users', us, 1)]));
   final envScopedData = () => data(rules([

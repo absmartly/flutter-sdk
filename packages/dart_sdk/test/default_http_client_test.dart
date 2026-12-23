@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:absmartly_dart/src/default_http_client.dart';
 import 'package:absmartly_dart/src/default_http_client_config.dart';
@@ -9,6 +10,19 @@ import 'package:mockito/annotations.dart';
 import 'package:mockito/mockito.dart';
 
 import 'default_http_client_test.mocks.dart';
+
+// The dart:io client the SDK configures.
+class _IoClient implements HttpClient {
+  @override
+  int? maxConnectionsPerHost;
+  @override
+  Duration? connectionTimeout;
+  @override
+  Duration idleTimeout = Duration.zero;
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => throw UnimplementedError();
+}
 
 @GenerateNiceMocks([MockSpec<http.Client>()])
 void main() {
@@ -278,6 +292,17 @@ void main() {
 
       expect(response.getStatusCode(), equals(200));
       verify(mockHttpClient.get(any, headers: anyNamed('headers'))).called(2);
+    });
+
+    test('connects with the configured timeout and keep-alive', () {
+      final io = _IoClient();
+      HttpOverrides.runZoned(
+          () => DefaultHTTPClient.create(DefaultHTTPClientConfig()
+              .setConnectTimeout(1234)
+              .setConnectionKeepAlive(5678)),
+          createHttpClient: (_) => io);
+      expect(io.connectionTimeout, const Duration(milliseconds: 1234));
+      expect(io.idleTimeout, const Duration(milliseconds: 5678));
     });
 
     test('waits for the configured interval between retries', () async {

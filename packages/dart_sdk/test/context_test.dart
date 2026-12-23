@@ -1250,6 +1250,9 @@ void main() {
       expect(context.getUnitValue('int_id'), isA<int>());
       expect(context.getUnitValue('int_id'), equals(125));
       expect(context.getUnitValue('float_id'), equals(125.75));
+      // As set, not the rounded form that is hashed.
+      expect(context.getUnit('float_id'), equals('125.75'));
+      expect(context.getUnits()['float_id'], equals('125.75'));
       expect(context.getUnit('text_id'), equals('007'));
       expect(context.getUnitValue('text_id'), equals('007'));
       expect(context.getUnits()['int_id'], equals('125'));
@@ -1295,6 +1298,9 @@ void main() {
       final config = ContextConfig.create()..setUnit('c', 125.75);
       config.getUnits()['c'] = '125.75';
       expect(config.getUnitValue('c'), equals('125.75'));
+      config.setUnit('n', 125.75);
+      config.setUnit('n', '125.75');
+      expect(config.getUnitValue('n'), equals('125.75'));
       config.setUnit('m', 8);
       expect(config.getUnitValue('m'), equals(8));
       config.getUnits().remove('m');
@@ -1321,6 +1327,39 @@ void main() {
     test('contextConfigFactoryUnitsPreservesNumericUid', () {
       final config = ContextConfig.create(units: {'u': 125.75});
       expect(config.getUnitValue('u'), equals(125.75));
+    });
+
+    test('theLastValueOfAnAttributeWins', () async {
+      final Context context = createReadyContext();
+      await context.waitUntilReady();
+      context.setAttribute('age', 10);
+      context.setAttribute('plan', 'free');
+      context.setAttribute('age', 30);
+      expect(context.getAttributes(), equals({'age': 30, 'plan': 'free'}));
+    });
+
+    test('aClosedContextIsNoLongerClosing', () async {
+      final sent = Completer<void>();
+      when(eventHandler.publish(any, any)).thenAnswer((_) => sent);
+      final Context context = createReadyContext();
+      await context.waitUntilReady();
+      context.track('goal1', null);
+      final Future<void> closing = context.close();
+      expect(context.isClosing(), isTrue);
+      expect(context.isClosed(), isFalse);
+      sent.complete();
+      await closing;
+      expect(context.isClosing(), isFalse);
+      expect(context.isClosed(), isTrue);
+    });
+
+    test('unitValuesOfAConfigComeFromItsGetUnits', () {
+      final config = _CopiedUnitsConfig()
+        ..setUnit('user_id', 125.75)
+        ..setUnit('session_id', 'abc');
+      expect(config.getUnitValue('user_id'), equals('125.75'));
+      expect(config.getUnitValues(),
+          equals({'user_id': '125.75', 'session_id': 'abc'}));
     });
 
     test('getUnitValuesReturnsACopy', () async {
@@ -3983,6 +4022,11 @@ class _FailOnceVariableParser extends DefaultVariableParser {
     }
     return super.parse(context, experimentName, variantName, config);
   }
+}
+
+class _CopiedUnitsConfig extends ContextConfig {
+  @override
+  Map<String, String> getUnits() => Map.of(super.getUnits());
 }
 
 class _GetUnitsOnlyConfig implements ContextConfig {
