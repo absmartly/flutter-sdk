@@ -71,6 +71,19 @@ jobs:
           done
           echo "version=$tag" >> "$GITHUB_OUTPUT"
 
+      # publish_flutter must clear the overrides only with the script the
+      # rehearsal below runs. The second check shows the guard catches the
+      # 2.2.0 deletion typed into that job.
+      - name: Check publish_flutter clears overrides with the shared script
+        run: |
+          .github/scripts/check_publish_overrides.sh .github/workflows/publish.yml
+          sed 's|run: ../../.github/scripts/clear_pubspec_overrides.sh|run: rm -f pubspec_overrides.yaml|' \
+            .github/workflows/publish.yml > "$RUNNER_TEMP/inline-rm.yml"
+          if .github/scripts/check_publish_overrides.sh "$RUNNER_TEMP/inline-rm.yml" > /dev/null; then
+            echo "::error::check_publish_overrides.sh did not catch an inline rm -f"
+            exit 1
+          fi
+
       - name: Install dependencies (dart_sdk)
         run: dart pub get
         working-directory: packages/dart_sdk
