@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:typed_data';
 import 'default_http_client.dart';
+import 'default_context_event_serializer.dart';
+import 'internal/publish_batches.dart';
 import 'client_config.dart';
 import 'default_http_client_config.dart';
 import 'context_data_deserializer.dart';
@@ -171,4 +173,13 @@ extension ClientMetadata on Client {
 
   /// The X-Agent header value: "<name>/<version>".
   String getAgent() => SdkVersion.agent;
+}
+
+PublishSender? defaultPublishSender(Client client) {
+  if (client.runtimeType != Client ||
+      client._serializer.runtimeType != DefaultContextEventSerializer) {
+    return null;
+  }
+  return (body) =>
+      client._httpClient.put(client._url, null, client._headers, body);
 }

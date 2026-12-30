@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:core';
 import 'dart:typed_data';
@@ -10,6 +11,8 @@ import 'audience_matcher.dart';
 import 'context_config.dart';
 import 'context_data_provider.dart';
 import 'context_publisher.dart';
+import 'default_context_publisher.dart';
+import 'internal/publish_batches.dart';
 import 'context_event_logger.dart';
 import 'internal/context_counters.dart';
 import 'internal/unit_values.dart';
@@ -740,6 +743,7 @@ class Context {
     if (_failed) {
       _exposures.clear();
       _achievements.clear();
+      _deferred.clear();
       _pendingCount = 0;
       return Future.value();
     }
@@ -753,8 +757,10 @@ class Context {
         .then((_) {}, onError: (_) {})
         .whenComplete(() => _inFlightFlushes.remove(future));
 
-    final _Flush flush =
-        _Flush(result, calls, closes, _exposures, _achievements);
+    final _Flush flush = _Flush(result, calls, closes, _exposures,
+        _achievements, _deferred, _goalsFirst);
+    _goalsFirst = null;
+    _deferred = LinkedHashSet<Object>.identity();
     _pendingCount = 0;
     _sendNext(flush);
     return future;
@@ -772,21 +778,80 @@ class Context {
   // others: what callbacks queue meanwhile waits for their own publish or the
   // next one. A batch that fails is put back with all those after it.
   void _sendNext(final _Flush flush) {
-    final List<SwitchbackUnit>? served = _servedUnitsDiffer(flush.exposures);
+    final batches = flush.batches;
+    bool fresh(Object e) =>
+        !flush.deferred.contains(e) && !batches.rejected.contains(e);
+    final retrying =
+        !flush.exposures.any(fresh) && !flush.achievements.any(fresh);
+    final leading = !retrying &&
+        batches.confirmed.isEmpty &&
+        batches.rejected.isEmpty &&
+        flush.deferred.isNotEmpty;
+    final firstRetry = retrying || leading
+        ? flush.deferred.firstWhere((e) =>
+            !batches.rejected.contains(e) && !batches.confirmed.contains(e))
+        : null;
+    final goalsFirst = (flush.goalsFirst ?? flush.deferred.isNotEmpty) &&
+        flush.achievements.any(fresh);
+    bool eligible(Object e) {
+      if (firstRetry == null) {
+        return (!goalsFirst || e is GoalAchievement) && fresh(e);
+      }
+      if (leading) return identical(e, firstRetry);
+      if (batches.rejected.contains(e)) return false;
+      if (firstRetry is GoalAchievement) return e is GoalAchievement;
+      return e is Exposure &&
+          (_servedUnits[e]?.length ?? _units.length) ==
+              (_servedUnits[firstRetry]?.length ?? _units.length);
+    }
+
+    final remaining = flush.exposures.where(eligible);
+    final List<SwitchbackUnit>? served = _servedUnitsDiffer(remaining);
     bool sent(final Exposure exposure) =>
         served == null || _servedUnits[exposure]?.length == served.length;
 
-    final List<Exposure> exposures = flush.exposures.where(sent).toList();
+    final List<Exposure> exposures = remaining.where(sent).toList();
     final List<GoalAchievement> achievements =
-        served == null ? List.of(flush.achievements) : [];
-    final int held = flush.length - exposures.length - achievements.length;
-    _heldCount += held;
+        served == null ? flush.achievements.where(eligible).toList() : [];
+    final int held = flush.length -
+        batches.rejected.length -
+        exposures.length -
+        achievements.length;
+    int counted = 0;
+    void hold(int count) {
+      _heldCount += count - counted;
+      counted = count;
+    }
+
+    hold(held);
 
     void restore(dynamic error) {
+      flush.exposures.removeWhere(batches.confirmed.contains);
+      flush.achievements.removeWhere(batches.confirmed.contains);
+      _pendingCount += flush.length;
+      final advanced = batches.confirmed
+          .followedBy(batches.rejected)
+          .where((e) => !flush.deferred.contains(e));
+      if (flush.achievements.any(fresh) &&
+          advanced.whereType<Exposure>().isNotEmpty) {
+        _goalsFirst = true;
+      } else if (flush.exposures.any(fresh) &&
+          advanced.whereType<GoalAchievement>().isNotEmpty) {
+        _goalsFirst = false;
+      } else {
+        _goalsFirst ??= flush.goalsFirst;
+      }
+      flush.deferred.removeWhere(batches.confirmed.contains);
+      flush.deferred.removeWhere(batches.rejected.contains);
+      _deferred.addAll(flush.deferred);
+      _deferred.addAll(batches.rejected);
+      flush.exposures.removeWhere(batches.rejected.contains);
+      flush.achievements.removeWhere(batches.rejected.contains);
       _exposures.insertAll(0, flush.exposures);
       _achievements.insertAll(0, flush.achievements);
-      _pendingCount += flush.length;
-      _heldCount -= held;
+      _exposures.addAll(batches.rejected.whereType<Exposure>());
+      _achievements.addAll(batches.rejected.whereType<GoalAchievement>());
+      hold(0);
       _logError(error);
       flush.result.completeError(error);
     }
@@ -799,7 +864,7 @@ class Context {
       }
       flush.exposures.removeWhere(sent);
       _logEvent(EventType.publish, event);
-      _heldCount -= held;
+      hold(0);
       _sendNext(flush);
     }
 
@@ -823,17 +888,45 @@ class Context {
 
       // Restored rather than cleared, so a nested publish() does not hide
       // the outer publisher from a close() it makes afterwards.
-      final _Flush? outer = _running;
-      flush.outer = outer;
-      _running = flush;
-      try {
-        _eventHandler
-            .publish(this, event)
-            .future
-            .then((_) => delivered(event), onError: restore);
-      } finally {
-        _running = outer;
+      flush.outer = _running;
+      T invokePublisher<T>(T Function() invoke) {
+        final outer = _running;
+        _running = flush;
+        try {
+          return invoke();
+        } finally {
+          _running = outer;
+        }
       }
+
+      final sender = batchSenderFor(_eventHandler);
+      if (sender != null) {
+        batches.send(event, (body, pending) {
+          hold(held + pending);
+          return invokePublisher(() => sender(body));
+        },
+            _eventLogger == null
+                ? null
+                : (part) => _logEvent(EventType.publish, part)).then((_) {
+          if (held == 0 && batches.failure != null) {
+            restore(batches.failure);
+            return;
+          }
+          hold(0);
+          if (held == 0) {
+            flush.result.complete();
+            return;
+          }
+          flush.exposures.removeWhere(batches.confirmed.contains);
+          flush.achievements.removeWhere(batches.confirmed.contains);
+          _sendNext(flush);
+        }, onError: restore);
+        return;
+      }
+      invokePublisher(() => _eventHandler
+          .publish(this, event)
+          .future
+          .then((_) => delivered(event), onError: restore));
     } catch (error) {
       restore(error);
     }
@@ -848,7 +941,7 @@ class Context {
   // current ones, or null when there is none. Units are only ever added, and a
   // set UID never changes, so two readings of them differ exactly when their
   // numbers of units do.
-  List<SwitchbackUnit>? _servedUnitsDiffer(final List<Exposure> exposures) {
+  List<SwitchbackUnit>? _servedUnitsDiffer(final Iterable<Exposure> exposures) {
     for (final Exposure exposure in exposures) {
       final List<SwitchbackUnit>? served = _servedUnits[exposure];
       if (served != null && served.length != _units.length) {
@@ -1988,6 +2081,8 @@ class Context {
   final Expando<List<SwitchbackUnit>> _servedUnits =
       Expando<List<SwitchbackUnit>>();
   final List<GoalAchievement> _achievements = [];
+  bool? _goalsFirst;
+  Set<Object> _deferred = LinkedHashSet<Object>.identity();
   final List<Attribute> _attributes = [];
   final Map<String, dynamic> _systemAttributes = {};
   Map<String, dynamic>? _attrsMapCache;
@@ -2037,7 +2132,7 @@ Context createClientContext(
 // order.
 class _Flush {
   _Flush(this.result, this.nested, this.closes, final List<Exposure> exposures,
-      final List<GoalAchievement> achievements)
+      final List<GoalAchievement> achievements, this.deferred, this.goalsFirst)
       : exposures = List.of(exposures),
         achievements = List.of(achievements) {
     exposures.clear();
@@ -2045,6 +2140,9 @@ class _Flush {
   }
 
   final Completer<void> result;
+  final batches = PublishBatches();
+  final Set<Object> deferred;
+  final bool? goalsFirst;
   // The flushes started inside the publisher during the same call.
   final List<Future<void>> nested;
   // Whether a close() made inside the publisher sent it.
