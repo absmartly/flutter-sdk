@@ -19,7 +19,7 @@ class PublishBatches {
   Future<void> send(
       PublishEvent event,
       Future<Response> Function(List<int> body, int pending) sender,
-      void Function(PublishEvent) accepted) async {
+      void Function(PublishEvent)? accepted) async {
     final split = event.exposures.length;
     final total = split + event.goals.length;
     final maxEvents = max(1, 9000 ~/ max(1, event.units.length));
@@ -65,6 +65,10 @@ class PublishBatches {
           if (remaining == 0) throw Exception('HTTP 413');
           _remainingAttempts = remaining - 1;
         }
+        final notification = accepted == null
+            ? null
+            : PublishEvent.fromMap(utf8.decoder.fuse(json.decoder).convert(body)
+                as Map<String, dynamic>);
         final response = await sender(body, total - end + rejected.length);
         final status = response.getStatusCode() ?? 0;
         if (status >= 200 && status < 300) {
@@ -73,7 +77,7 @@ class PublishBatches {
           if (_consecutiveRejections > 0) limit = maxEvents;
           _consecutiveRejections = 0;
           start = end;
-          accepted(part);
+          accepted?.call(notification!);
           continue;
         }
         if (status != 413) throw Exception(response.getStatusMessage() ?? '');

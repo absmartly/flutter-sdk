@@ -11,7 +11,8 @@ class _Recorder implements HTTPClient {
   final statuses = <int>[];
   final sizes = <int>[];
   final goals = <List<String>>[];
-  final units = <int>[];
+  final units = <List<dynamic>>[];
+  final attributes = <List<dynamic>>[];
   final exposures = <List<String>>[];
   void Function()? onPut;
   Future<void> Function()? onPutAsync;
@@ -21,7 +22,8 @@ class _Recorder implements HTTPClient {
       Map<String, String>? headers, List<int>? body) async {
     sizes.add(body!.length);
     final data = jsonDecode(utf8.decode(body));
-    units.add((data['units'] as List).length);
+    units.add(data['units']);
+    attributes.add(data['attributes']);
     exposures
         .add([for (final item in data['exposures']) item['name'] as String]);
     goals.add([for (final goal in data['goals']) goal['name'] as String]);
@@ -74,6 +76,21 @@ class _PendingLog implements ContextEventLogger {
   }
 }
 
+class _RedactingLog implements ContextEventLogger {
+  int edits = 0;
+
+  @override
+  void handleEvent(Context context, EventType type, dynamic data) {
+    if (type != EventType.publish) return;
+    final event = data as PublishEvent;
+    event.units.first.uid = 'REDACTED';
+    event.units.last.type = 'REDACTED';
+    event.attributes.first.name = 'REDACTED';
+    event.attributes.first.value['tags'][0] = 'REDACTED';
+    edits++;
+  }
+}
+
 class _SameTime implements ContextEventLogger {
   @override
   void handleEvent(Context context, EventType type, dynamic data) {
@@ -85,6 +102,10 @@ class _CustomSerializer extends DefaultContextEventSerializer {}
 
 void main() {
   const mib = 1024 * 1024;
+  const originalUnits = [
+    {'type': 'user_id', 'uid': 'ICy5YqxZB1uWSwcVLSNLcA'},
+    {'type': 'session_id', 'uid': 'JQz4tRx3Pz-NyLS-hnqaAg'}
+  ];
 
   test('recovers after an outage within the UTF-8 limit', () async {
     final recorder = _Recorder()..statuses.addAll([401, 401, 401]);
@@ -163,6 +184,26 @@ void main() {
       ['second'],
       ['external']
     ]);
+    expect(context.getPendingCount(), 0);
+  });
+
+  test('redacting publish notifications leaves later requests intact',
+      () async {
+    final recorder = _Recorder()..statuses.addAll([201, 204]);
+    final log = _RedactingLog();
+    final context = await _context(recorder, logger: log);
+    context.setAttribute('profile', {
+      'tags': ['original']
+    });
+    for (int i = 0; i < 4501; i++) {
+      context.track('g$i', null);
+    }
+    await context.publish();
+    expect(log.edits, 2);
+    expect(recorder.goals.map((batch) => batch.length), [4500, 1]);
+    expect(recorder.units, [originalUnits, originalUnits]);
+    expect(recorder.attributes.last, recorder.attributes.first);
+    expect(context.getAttribute('profile')['tags'], ['original']);
     expect(context.getPendingCount(), 0);
   });
 
@@ -452,6 +493,69 @@ void main() {
     expect(context.getPendingCount(), 2);
   });
 
+  for (final initial in [63, 64]) {
+    test('batch-only 413s let waiting goals pass $initial exposures', () async {
+      final recorder = _Recorder();
+      final context = await _context(recorder);
+      final replenish = initial == 63 ? 27 : 26;
+      final tracked = <String>[];
+      final delivered = <String>[];
+      final requests = <List<String>>[];
+      var draining = false;
+      recorder.onPut = () {
+        final names = [...recorder.exposures.last, ...recorder.goals.last];
+        requests.add(names);
+        if (draining || names.length == 1) {
+          delivered.addAll(names);
+        } else {
+          recorder.statuses.add(413);
+        }
+      };
+      for (int round = 0; round < 6; round++) {
+        for (int i = 0; i < (round == 0 ? initial : replenish); i++) {
+          final name = 'e-$round-$i';
+          context.setOverride(name, 1);
+          context.getTreatment(name);
+          tracked.add(name);
+        }
+        final newGoals = [1, 0, 0, 64, 27, 27][round];
+        for (int i = 0; i < newGoals; i++) {
+          final name = 'g-$round-$i';
+          context.track(name, null);
+          tracked.add(name);
+        }
+        requests.clear();
+        final before = delivered.length;
+        await expectLater(context.publish(), throwsException);
+        expect(requests.skipWhile((batch) => batch.length == 1).length, 33);
+        if (round == 0) {
+          expect(requests.first, tracked);
+          expect(delivered, tracked.take(replenish));
+        } else if (round == 1) {
+          expect(delivered[before], 'g-0-0');
+        } else if (round == 4) {
+          expect(delivered[before], 'g-3-0');
+        } else if (round == 5) {
+          expect(delivered[before], startsWith('e-'));
+        }
+        expect(delivered.toSet().length, delivered.length);
+        expect(context.getPendingCount(), tracked.length - delivered.length);
+      }
+      draining = true;
+      await context.publish();
+      expect(delivered, unorderedEquals(tracked));
+      expect(context.getPendingCount(), 0);
+      requests.clear();
+      context.setOverride('new', 1);
+      context.getTreatment('new');
+      context.track('goal', null);
+      await context.publish();
+      expect(requests, [
+        ['new', 'goal']
+      ]);
+    });
+  }
+
   test('bounds recovery attempts even with interleaved successes', () async {
     final recorder = _Recorder();
     final context = await _context(recorder);
@@ -524,7 +628,7 @@ void main() {
     await expectLater(context.publish(), throwsException);
     expect(context.getPendingCount(), 1);
     await context.publish();
-    expect(recorder.units, [3, 4, 4]);
+    expect(recorder.units.map((units) => units.length), [3, 4, 4]);
     expect(recorder.exposures, [
       ['exp_sb'],
       [],
@@ -567,7 +671,13 @@ void main() {
     await expectLater(context.publish(), throwsException);
     expect(context.getPendingCount(), 1);
     await context.publish();
-    expect(recorder.units, [3, 4, 3]);
+    expect(recorder.units.first, [
+      ...originalUnits,
+      {'type': sb.unitType, 'uid': sb.uidHash}
+    ]);
+    expect(recorder.units[1], hasLength(4));
+    expect(recorder.units[1].last['type'], 'extra');
+    expect(recorder.units.last, recorder.units.first);
     expect(pending, [1, 1, 0]);
     expect(log.published, [1, 0]);
     expect(log.errors, [1]);
@@ -592,5 +702,10 @@ void main() {
     await expectLater(context.publish(), throwsException);
     expect(recorder.goals.single, ['a', 'b']);
     expect(context.getPendingCount(), 2);
+    recorder.statuses.add(204);
+    await expectLater(context.publish(), throwsException);
+    expect(context.getPendingCount(), 2);
+    await context.publish();
+    expect(context.getPendingCount(), 0);
   });
 }
