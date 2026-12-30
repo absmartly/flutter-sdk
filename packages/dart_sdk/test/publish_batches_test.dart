@@ -36,7 +36,9 @@ class _Recorder implements HTTPClient {
 }
 
 Future<Context> _context(_Recorder recorder,
-    {ContextEventSerializer? serializer, ContextData? data}) async {
+    {ContextEventSerializer? serializer,
+    ContextData? data,
+    ContextEventLogger? logger}) async {
   final client = Client.create(
       ClientConfig.create(
           endpoint: 'https://localhost/v1',
@@ -45,7 +47,8 @@ Future<Context> _context(_Recorder recorder,
           environment: 'test',
           contextEventSerializer: serializer),
       httpClient: recorder);
-  final sdk = ABSmartly(ABSmartlyConfig.create(client: client));
+  final sdk = ABSmartly(
+      ABSmartlyConfig.create(client: client, contextEventLogger: logger));
   final context = sdk.createContextWith(
       ContextConfig.create()
         ..setUnit('user_id', '123')
@@ -54,6 +57,13 @@ Future<Context> _context(_Recorder recorder,
       data ?? ContextData());
   await context.waitUntilReady();
   return context;
+}
+
+class _SameTime implements ContextEventLogger {
+  @override
+  void handleEvent(Context context, EventType type, dynamic data) {
+    if (type == EventType.goal) (data as GoalAchievement).achievedAt = 123;
+  }
 }
 
 class _CustomSerializer extends DefaultContextEventSerializer {}
@@ -125,7 +135,128 @@ void main() {
     expect(context.getPendingCount(), 8);
     recorder.statuses.clear();
     await context.publish();
-    expect(recorder.goals.last.length, 8);
+    expect(recorder.goals.skip(5).expand((batch) => batch).length, 8);
+  });
+
+  test('sends untried and new goals before a rejected pair', () async {
+    final recorder = _Recorder();
+    final context = await _context(recorder);
+    recorder.onPut = () {
+      if (recorder.goals.last.contains('bad')) recorder.statuses.add(413);
+    };
+    for (final name in ['bad', 'bad', 'ok']) {
+      context.track(name, null);
+    }
+    await expectLater(context.publish(), throwsException);
+    context.track('later', null);
+    await expectLater(context.publish(), throwsException);
+    expect(recorder.goals.where((g) => !g.contains('bad')), [
+      ['ok', 'later']
+    ]);
+    expect(context.getPendingCount(), 2);
+  });
+
+  test(
+      'keeps untried deferred goals behind fresh goals after an interrupted retry',
+      () async {
+    final recorder = _Recorder();
+    final context = await _context(recorder);
+    recorder.onPut = () {
+      if (recorder.goals.last.contains('bad')) recorder.statuses.add(413);
+    };
+    for (int i = 0; i < 4; i++) {
+      context.track('bad', null);
+      context.track('ok', null);
+    }
+    await expectLater(context.publish(), throwsException);
+    expect(context.getPendingCount(), 4);
+    await expectLater(context.publish(), throwsException);
+    context.track('fresh', null);
+    final index = recorder.goals.length;
+    await expectLater(context.publish(), throwsException);
+    expect(recorder.goals[index], ['fresh']);
+    expect(context.getPendingCount(), 4);
+  });
+
+  test('bounds recovery attempts even with interleaved successes', () async {
+    final recorder = _Recorder();
+    final context = await _context(recorder);
+    recorder.onPut = () {
+      if (recorder.goals.last.contains('bad')) recorder.statuses.add(413);
+    };
+    for (int i = 0; i < 1000; i++) {
+      context.track(i.isEven ? 'bad' : 'ok', null);
+    }
+    await expectLater(context.publish(), throwsException);
+    final accepted =
+        recorder.goals.where((g) => !g.contains('bad')).expand((g) => g);
+    expect(accepted, isNotEmpty);
+    expect(recorder.goals.length, lessThanOrEqualTo(33));
+    expect(context.getPendingCount() + accepted.length, 1000);
+  });
+
+  test('counts shared attributes against the 9 MiB target', () async {
+    final recorder = _Recorder();
+    final context = await _context(recorder);
+    context.setAttribute('text', 'x' * (9 * mib));
+    context.track('a', null);
+    context.track('b', null);
+    await context.publish();
+    expect(recorder.goals, [
+      ['a'],
+      ['b']
+    ]);
+  });
+
+  test('retains the unconfirmed copy of two identical goals', () async {
+    final recorder = _Recorder()..statuses.addAll([413, 200, 401]);
+    final context = await _context(recorder, logger: _SameTime());
+    context.track('same', null);
+    context.track('same', null);
+    await expectLater(context.publish(), throwsException);
+    expect(context.getPendingCount(), 1);
+    await context.publish();
+    expect(recorder.goals.last, ['same']);
+    expect(context.getPendingCount(), 0);
+  });
+
+  test('keeps accepted exposures out of a retry after a goal fails', () async {
+    final recorder = _Recorder()..statuses.addAll([413, 200, 401]);
+    final context = await _context(recorder);
+    context.setOverride('example', 1);
+    context.getTreatment('example');
+    context.track('retry', null);
+    await expectLater(context.publish(), throwsException);
+    expect(context.getPendingCount(), 1);
+    await context.publish();
+    expect(recorder.exposures, [
+      ['example'],
+      ['example'],
+      [],
+      []
+    ]);
+    expect(recorder.goals.last, ['retry']);
+  });
+
+  test('continues past an accepted earlier switchback group', () async {
+    final recorder = _Recorder()..statuses.addAll([200, 401]);
+    final experiment = sb.sb(2, sb.hour)..switchbackStartAt = 0;
+    final context = await _context(recorder, data: sb.dataOf([experiment]));
+    context.setUnit(sb.unitType, sb.uid);
+    context.setAttribute(sb.clusterPath, sb.clusterKey);
+    context.getTreatment('exp_sb');
+    context.setUnit('extra', 'abc');
+    context.track('after', null);
+    await expectLater(context.publish(), throwsException);
+    expect(context.getPendingCount(), 1);
+    await context.publish();
+    expect(recorder.units, [3, 4, 4]);
+    expect(recorder.exposures, [
+      ['exp_sb'],
+      [],
+      []
+    ]);
+    expect(recorder.goals.last, ['after']);
   });
 
   test('allows one large goal past a locally oversized one', () async {

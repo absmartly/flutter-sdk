@@ -12,6 +12,7 @@ class PublishBatches {
 
   final confirmed = Set<Object>.identity();
   final rejected = Set<Object>.identity();
+  int? _remainingAttempts;
   int _consecutiveRejections = 0;
   Exception? failure;
 
@@ -57,6 +58,11 @@ class PublishBatches {
       final single = end == start + 1;
       final local = body.length > (single ? _maxBytes : _targetBytes);
       if (!local) {
+        final remaining = _remainingAttempts;
+        if (remaining != null) {
+          if (remaining == 0) throw Exception('HTTP 413');
+          _remainingAttempts = remaining - 1;
+        }
         final response = await sender(body);
         final status = response.getStatusCode() ?? 0;
         if (status >= 200 && status < 300) {
@@ -69,6 +75,7 @@ class PublishBatches {
           continue;
         }
         if (status != 413) throw Exception(response.getStatusMessage() ?? '');
+        _remainingAttempts ??= 32;
       }
       if (!single) {
         limit = (end - start + 1) ~/ 2;
