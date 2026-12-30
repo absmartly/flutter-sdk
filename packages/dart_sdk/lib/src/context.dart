@@ -818,7 +818,13 @@ class Context {
         batches.rejected.length -
         exposures.length -
         achievements.length;
-    _heldCount += held;
+    int counted = 0;
+    void hold(int count) {
+      _heldCount += count - counted;
+      counted = count;
+    }
+
+    hold(held);
 
     void restore(dynamic error) {
       flush.exposures.removeWhere(batches.confirmed.contains);
@@ -844,7 +850,7 @@ class Context {
       _achievements.insertAll(0, flush.achievements);
       _exposures.addAll(batches.rejected.whereType<Exposure>());
       _achievements.addAll(batches.rejected.whereType<GoalAchievement>());
-      _heldCount -= held;
+      hold(0);
       _logError(error);
       flush.result.completeError(error);
     }
@@ -857,7 +863,7 @@ class Context {
       }
       flush.exposures.removeWhere(sent);
       _logEvent(EventType.publish, event);
-      _heldCount -= held;
+      hold(0);
       _sendNext(flush);
     }
 
@@ -881,37 +887,42 @@ class Context {
 
       // Restored rather than cleared, so a nested publish() does not hide
       // the outer publisher from a close() it makes afterwards.
-      final _Flush? outer = _running;
-      flush.outer = outer;
-      _running = flush;
-      try {
-        final sender = batchSenderFor(_eventHandler);
-        if (sender != null) {
-          batches
-              .send(event, sender, (part) => _logEvent(EventType.publish, part))
-              .then((_) {
-            if (held == 0) {
-              if (batches.failure != null) {
-                restore(batches.failure);
-              } else {
-                flush.result.complete();
-              }
-              return;
-            }
-            flush.exposures.removeWhere(batches.confirmed.contains);
-            flush.achievements.removeWhere(batches.confirmed.contains);
-            _heldCount -= held;
-            _sendNext(flush);
-          }, onError: restore);
-          return;
+      flush.outer = _running;
+      T invokePublisher<T>(T Function() invoke) {
+        final outer = _running;
+        _running = flush;
+        try {
+          return invoke();
+        } finally {
+          _running = outer;
         }
-        _eventHandler
-            .publish(this, event)
-            .future
-            .then((_) => delivered(event), onError: restore);
-      } finally {
-        _running = outer;
       }
+
+      final sender = batchSenderFor(_eventHandler);
+      if (sender != null) {
+        batches.send(event, (body, pending) {
+          hold(held + pending);
+          return invokePublisher(() => sender(body));
+        }, (part) => _logEvent(EventType.publish, part)).then((_) {
+          if (held == 0 && batches.failure != null) {
+            restore(batches.failure);
+            return;
+          }
+          hold(0);
+          if (held == 0) {
+            flush.result.complete();
+            return;
+          }
+          flush.exposures.removeWhere(batches.confirmed.contains);
+          flush.achievements.removeWhere(batches.confirmed.contains);
+          _sendNext(flush);
+        }, onError: restore);
+        return;
+      }
+      invokePublisher(() => _eventHandler
+          .publish(this, event)
+          .future
+          .then((_) => delivered(event), onError: restore));
     } catch (error) {
       restore(error);
     }

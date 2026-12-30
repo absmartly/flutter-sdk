@@ -16,7 +16,9 @@ class PublishBatches {
   int _consecutiveRejections = 0;
   Exception? failure;
 
-  Future<void> send(PublishEvent event, PublishSender sender,
+  Future<void> send(
+      PublishEvent event,
+      Future<Response> Function(List<int> body, int pending) sender,
       void Function(PublishEvent) accepted) async {
     final split = event.exposures.length;
     final total = split + event.goals.length;
@@ -63,7 +65,7 @@ class PublishBatches {
           if (remaining == 0) throw Exception('HTTP 413');
           _remainingAttempts = remaining - 1;
         }
-        final response = await sender(body);
+        final response = await sender(body, total - end + rejected.length);
         final status = response.getStatusCode() ?? 0;
         if (status >= 200 && status < 300) {
           confirmed.addAll(part.exposures);

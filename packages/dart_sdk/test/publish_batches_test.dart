@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:absmartly_dart/absmartly_dart.dart';
@@ -13,6 +14,7 @@ class _Recorder implements HTTPClient {
   final units = <int>[];
   final exposures = <List<String>>[];
   void Function()? onPut;
+  Future<void> Function()? onPutAsync;
 
   @override
   Future<Response> put(String url, Map<String, String>? query,
@@ -24,6 +26,8 @@ class _Recorder implements HTTPClient {
         .add([for (final item in data['exposures']) item['name'] as String]);
     goals.add([for (final goal in data['goals']) goal['name'] as String]);
     onPut?.call();
+    final callback = onPutAsync;
+    if (callback != null) await callback();
     return TestResponse(
         statusCode: statuses.isEmpty ? 200 : statuses.removeAt(0),
         statusMessage: 'response',
@@ -59,6 +63,17 @@ Future<Context> _context(_Recorder recorder,
   return context;
 }
 
+class _PendingLog implements ContextEventLogger {
+  final published = <int>[];
+  final errors = <int>[];
+
+  @override
+  void handleEvent(Context context, EventType type, dynamic data) {
+    if (type == EventType.publish) published.add(context.getPendingCount());
+    if (type == EventType.error) errors.add(context.getPendingCount());
+  }
+}
+
 class _SameTime implements ContextEventLogger {
   @override
   void handleEvent(Context context, EventType type, dynamic data) {
@@ -90,32 +105,108 @@ void main() {
     expect(context.getPendingCount(), 0);
   });
 
+  for (final close in [false, true]) {
+    final action = close ? 'close' : 'publish';
+    test('a later split request can await a nested $action', () async {
+      final recorder = _Recorder()..statuses.add(413);
+      final log = _PendingLog();
+      final context = await _context(recorder, logger: log);
+      context.track('first', null);
+      context.track('second', null);
+      final pending = <int>[];
+      recorder.onPutAsync = () async {
+        pending.add(context.getPendingCount());
+        if (recorder.goals.length == 2) {
+          context.track('nested', null);
+          await (close ? context.close() : context.publish());
+        }
+      };
+      await context.publish().timeout(const Duration(seconds: 2));
+      if (close) await context.close().timeout(const Duration(seconds: 2));
+      expect(recorder.goals, [
+        ['first', 'second'],
+        ['first'],
+        ['nested'],
+        ['second']
+      ]);
+      expect(pending, [0, 1, 1, 0]);
+      expect(log.published, [1, 1, 0]);
+      expect(context.getPendingCount(), 0);
+      expect(context.isClosed(), close);
+    });
+  }
+
+  test('an external publish waits for a later request', () async {
+    final recorder = _Recorder()..statuses.add(413);
+    final context = await _context(recorder);
+    final started = Completer<void>();
+    final release = Completer<void>();
+    recorder.onPutAsync = () async {
+      if (recorder.goals.length == 2) {
+        started.complete();
+        await release.future;
+      }
+    };
+    context.track('first', null);
+    context.track('second', null);
+    final publishing = context.publish();
+    await started.future.timeout(const Duration(seconds: 2));
+    context.track('external', null);
+    final external = context.publish();
+    await Future<void>.delayed(Duration.zero);
+    expect(recorder.goals, hasLength(2));
+    expect(context.getPendingCount(), 2);
+    release.complete();
+    await Future.wait([publishing, external])
+        .timeout(const Duration(seconds: 2));
+    expect(recorder.goals.skip(2), [
+      ['second'],
+      ['external']
+    ]);
+    expect(context.getPendingCount(), 0);
+  });
+
   test('unit fanout, partial failure and concurrent tracking', () async {
     final recorder = _Recorder()..statuses.addAll([200, 401]);
-    final context = await _context(recorder);
+    final log = _PendingLog();
+    final context = await _context(recorder, logger: log);
     for (int i = 0; i < 4501; i++) {
       context.track('g$i', null);
     }
+    final pending = <int>[];
     recorder.onPut = () {
-      recorder.onPut = null;
-      context.track('later', null);
+      pending.add(context.getPendingCount());
+      if (pending.length == 1) context.track('later', null);
     };
     await expectLater(context.publish(), throwsException);
+    expect(pending, [1, 1]);
+    expect(log.published, [2]);
+    expect(log.errors, [2]);
     expect(recorder.goals.first.length, 4500);
     expect(context.getPendingCount(), 2);
     await context.publish();
     expect(recorder.goals.last, ['g4500', 'later']);
+    expect(pending.last, 0);
+    expect(log.published, [2, 0]);
     expect(context.getPendingCount(), 0);
   });
 
   test('splits a 413 and keeps only the rejected goal', () async {
     final recorder = _Recorder()..statuses.addAll([413, 413]);
-    final context = await _context(recorder);
+    final log = _PendingLog();
+    final context = await _context(recorder, logger: log);
+    final pending = <int>[];
+    recorder.onPut = () => pending.add(context.getPendingCount());
     context.track('bad', null);
     context.track('ok', null);
     await expectLater(context.publish(), throwsException);
+    expect(pending, [0, 1, 1]);
+    expect(log.published, [1]);
+    expect(log.errors, [1]);
     expect(context.getPendingCount(), 1);
     await context.close();
+    expect(pending.last, 0);
+    expect(log.published, [1, 0]);
     expect(recorder.goals, [
       ['bad', 'ok'],
       ['bad'],
@@ -444,12 +535,18 @@ void main() {
 
   test('allows one large goal past a locally oversized one', () async {
     final recorder = _Recorder();
-    final context = await _context(recorder);
+    final log = _PendingLog();
+    final context = await _context(recorder, logger: log);
+    final pending = <int>[];
+    recorder.onPut = () => pending.add(context.getPendingCount());
     context.track('huge', {'text': 'x' * (10 * mib)});
     context.track('large', {'text': 'x' * (9 * mib)});
     await expectLater(context.publish(), throwsException);
     expect(recorder.sizes.single, inInclusiveRange(9 * mib, 10 * mib));
     expect(recorder.goals.single, ['large']);
+    expect(pending, [1]);
+    expect(log.published, [1]);
+    expect(log.errors, [1]);
     expect(context.getPendingCount(), 1);
   });
 
@@ -457,7 +554,11 @@ void main() {
       () async {
     final recorder = _Recorder()..statuses.add(413);
     final experiment = sb.sb(2, sb.hour)..switchbackStartAt = 0;
-    final context = await _context(recorder, data: sb.dataOf([experiment]));
+    final log = _PendingLog();
+    final context =
+        await _context(recorder, data: sb.dataOf([experiment]), logger: log);
+    final pending = <int>[];
+    recorder.onPut = () => pending.add(context.getPendingCount());
     context.setUnit(sb.unitType, sb.uid);
     context.setAttribute(sb.clusterPath, sb.clusterKey);
     context.getTreatment('exp_sb');
@@ -467,6 +568,10 @@ void main() {
     expect(context.getPendingCount(), 1);
     await context.publish();
     expect(recorder.units, [3, 4, 3]);
+    expect(pending, [1, 1, 0]);
+    expect(log.published, [1, 0]);
+    expect(log.errors, [1]);
+    expect(context.getPendingCount(), 0);
     expect(recorder.goals, [
       [],
       ['after'],
