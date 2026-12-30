@@ -10,6 +10,8 @@ import 'audience_matcher.dart';
 import 'context_config.dart';
 import 'context_data_provider.dart';
 import 'context_publisher.dart';
+import 'default_context_publisher.dart';
+import 'internal/publish_batches.dart';
 import 'context_event_logger.dart';
 import 'internal/context_counters.dart';
 import 'internal/unit_values.dart';
@@ -772,17 +774,25 @@ class Context {
   // others: what callbacks queue meanwhile waits for their own publish or the
   // next one. A batch that fails is put back with all those after it.
   void _sendNext(final _Flush flush) {
-    final List<SwitchbackUnit>? served = _servedUnitsDiffer(flush.exposures);
+    final batches = flush.batches;
+    final remaining =
+        flush.exposures.where((e) => !batches.rejected.contains(e));
+    final List<SwitchbackUnit>? served = _servedUnitsDiffer(remaining);
     bool sent(final Exposure exposure) =>
         served == null || _servedUnits[exposure]?.length == served.length;
 
-    final List<Exposure> exposures = flush.exposures.where(sent).toList();
+    final List<Exposure> exposures = remaining.where(sent).toList();
     final List<GoalAchievement> achievements =
         served == null ? List.of(flush.achievements) : [];
-    final int held = flush.length - exposures.length - achievements.length;
+    final int held = flush.length -
+        batches.rejected.length -
+        exposures.length -
+        achievements.length;
     _heldCount += held;
 
     void restore(dynamic error) {
+      flush.exposures.removeWhere(batches.confirmed.contains);
+      flush.achievements.removeWhere(batches.confirmed.contains);
       _exposures.insertAll(0, flush.exposures);
       _achievements.insertAll(0, flush.achievements);
       _pendingCount += flush.length;
@@ -827,6 +837,25 @@ class Context {
       flush.outer = outer;
       _running = flush;
       try {
+        final sender = batchSenderFor(_eventHandler);
+        if (sender != null) {
+          batches
+              .send(event, sender, (part) => _logEvent(EventType.publish, part))
+              .then((_) {
+            if (held == 0) {
+              if (batches.failure != null) {
+                restore(batches.failure);
+              } else {
+                flush.result.complete();
+              }
+              return;
+            }
+            flush.exposures.removeWhere(batches.confirmed.contains);
+            _heldCount -= held;
+            _sendNext(flush);
+          }, onError: restore);
+          return;
+        }
         _eventHandler
             .publish(this, event)
             .future
@@ -848,7 +877,7 @@ class Context {
   // current ones, or null when there is none. Units are only ever added, and a
   // set UID never changes, so two readings of them differ exactly when their
   // numbers of units do.
-  List<SwitchbackUnit>? _servedUnitsDiffer(final List<Exposure> exposures) {
+  List<SwitchbackUnit>? _servedUnitsDiffer(final Iterable<Exposure> exposures) {
     for (final Exposure exposure in exposures) {
       final List<SwitchbackUnit>? served = _servedUnits[exposure];
       if (served != null && served.length != _units.length) {
@@ -2045,6 +2074,7 @@ class _Flush {
   }
 
   final Completer<void> result;
+  final batches = PublishBatches();
   // The flushes started inside the publisher during the same call.
   final List<Future<void>> nested;
   // Whether a close() made inside the publisher sent it.
