@@ -138,7 +138,7 @@ void main() {
     expect(recorder.goals.skip(5).expand((batch) => batch).length, 8);
   });
 
-  test('sends untried and new goals before a rejected pair', () async {
+  test('delivers untried and new goals despite a rejected pair', () async {
     final recorder = _Recorder();
     final context = await _context(recorder);
     recorder.onPut = () {
@@ -156,9 +156,7 @@ void main() {
     expect(context.getPendingCount(), 2);
   });
 
-  test(
-      'keeps untried deferred goals behind fresh goals after an interrupted retry',
-      () async {
+  test('delivers fresh goals even after an interrupted retry', () async {
     final recorder = _Recorder();
     final context = await _context(recorder);
     recorder.onPut = () {
@@ -174,8 +172,71 @@ void main() {
     context.track('fresh', null);
     final index = recorder.goals.length;
     await expectLater(context.publish(), throwsException);
-    expect(recorder.goals[index], ['fresh']);
+    expect(
+        recorder.goals.skip(index).expand((g) => g).where((g) => g == 'fresh'),
+        ['fresh']);
     expect(context.getPendingCount(), 4);
+  });
+
+  for (final exposures in [true, false]) {
+    test(
+        'retrieves a deferred goal behind two rejected ${exposures ? 'exposures' : 'goals'}',
+        () async {
+      final recorder = _Recorder();
+      final context = await _context(recorder);
+      for (final name in ['bad1', 'bad2']) {
+        if (exposures) {
+          context.setOverride(name, 1);
+          context.getTreatment(name);
+        } else {
+          context.track(name, null);
+        }
+      }
+      context.track('recover', null);
+      recorder.onPut = () => recorder.statuses.add(413);
+      for (int i = 0; i < 2; i++) {
+        await expectLater(context.publish(), throwsException);
+        expect(context.getPendingCount(), 3);
+      }
+      final accepted = <String>[];
+      recorder.onPut = () {
+        if (recorder.exposures.last.isNotEmpty ||
+            recorder.goals.last.any((g) => g.startsWith('bad'))) {
+          recorder.statuses.add(413);
+        } else {
+          accepted.addAll(recorder.goals.last);
+        }
+      };
+      for (int i = 0; i < 2; i++) {
+        await expectLater(context.publish(), throwsException);
+      }
+      expect(accepted, ['recover']);
+      expect(context.getPendingCount(), 2);
+    });
+  }
+
+  test('retries a recovered goal despite new rejections on every publish',
+      () async {
+    final recorder = _Recorder()..statuses.add(413);
+    final context = await _context(recorder);
+    context.track('recover', null);
+    await expectLater(context.publish(), throwsException);
+    final accepted = <String>[];
+    recorder.onPut = () {
+      if (recorder.goals.last.contains('bad')) {
+        recorder.statuses.add(413);
+      } else {
+        accepted.addAll(recorder.goals.last);
+      }
+    };
+    for (int i = 0; i < 3; i++) {
+      for (final name in ['fresh', 'bad', 'bad']) {
+        context.track(name, null);
+      }
+      await expectLater(context.publish(), throwsException);
+    }
+    expect(accepted, ['recover', 'fresh', 'fresh', 'fresh']);
+    expect(context.getPendingCount(), 6);
   });
 
   test('bounds recovery attempts even with interleaved successes', () async {

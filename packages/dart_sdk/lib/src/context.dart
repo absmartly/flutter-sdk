@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:core';
 import 'dart:typed_data';
@@ -758,7 +759,7 @@ class Context {
 
     final _Flush flush =
         _Flush(result, calls, closes, _exposures, _achievements, _deferred);
-    _deferred = Set<Object>.identity();
+    _deferred = LinkedHashSet<Object>.identity();
     _pendingCount = 0;
     _sendNext(flush);
     return future;
@@ -781,8 +782,24 @@ class Context {
         !flush.deferred.contains(e) && !batches.rejected.contains(e);
     final retrying =
         !flush.exposures.any(fresh) && !flush.achievements.any(fresh);
-    bool eligible(Object e) =>
-        retrying ? !batches.rejected.contains(e) : fresh(e);
+    final leading = !retrying &&
+        batches.confirmed.isEmpty &&
+        batches.rejected.isEmpty &&
+        flush.deferred.isNotEmpty;
+    final firstRetry = retrying || leading
+        ? flush.deferred.firstWhere((e) =>
+            !batches.rejected.contains(e) && !batches.confirmed.contains(e))
+        : null;
+    bool eligible(Object e) {
+      if (firstRetry == null) return fresh(e);
+      if (leading) return identical(e, firstRetry);
+      if (batches.rejected.contains(e)) return false;
+      if (firstRetry is GoalAchievement) return e is GoalAchievement;
+      return e is Exposure &&
+          (_servedUnits[e]?.length ?? _units.length) ==
+              (_servedUnits[firstRetry]?.length ?? _units.length);
+    }
+
     final remaining = flush.exposures.where(eligible);
     final List<SwitchbackUnit>? served = _servedUnitsDiffer(remaining);
     bool sent(final Exposure exposure) =>
@@ -802,6 +819,7 @@ class Context {
       flush.achievements.removeWhere(batches.confirmed.contains);
       _pendingCount += flush.length;
       flush.deferred.removeWhere(batches.confirmed.contains);
+      flush.deferred.removeWhere(batches.rejected.contains);
       _deferred.addAll(flush.deferred);
       _deferred.addAll(batches.rejected);
       flush.exposures.removeWhere(batches.rejected.contains);
@@ -2032,7 +2050,7 @@ class Context {
   final Expando<List<SwitchbackUnit>> _servedUnits =
       Expando<List<SwitchbackUnit>>();
   final List<GoalAchievement> _achievements = [];
-  Set<Object> _deferred = Set<Object>.identity();
+  Set<Object> _deferred = LinkedHashSet<Object>.identity();
   final List<Attribute> _attributes = [];
   final Map<String, dynamic> _systemAttributes = {};
   Map<String, dynamic>? _attrsMapCache;
