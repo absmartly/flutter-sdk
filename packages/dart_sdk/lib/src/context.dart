@@ -762,7 +762,6 @@ class Context {
         _achievements.any((e) => !_deferred.contains(e));
     final _Flush flush = _Flush(result, calls, closes, _exposures,
         _achievements, _deferred, mixedRetry && _goalsFirst);
-    _goalsFirst = !mixedRetry || !_goalsFirst;
     _deferred = LinkedHashSet<Object>.identity();
     _pendingCount = 0;
     _sendNext(flush);
@@ -825,6 +824,16 @@ class Context {
       flush.exposures.removeWhere(batches.confirmed.contains);
       flush.achievements.removeWhere(batches.confirmed.contains);
       _pendingCount += flush.length;
+      final advanced = batches.confirmed
+          .followedBy(batches.rejected)
+          .where((e) => !flush.deferred.contains(e));
+      if (flush.achievements.any(fresh) &&
+          advanced.whereType<Exposure>().isNotEmpty) {
+        _goalsFirst = true;
+      } else if (flush.exposures.any(fresh) &&
+          advanced.whereType<GoalAchievement>().isNotEmpty) {
+        _goalsFirst = false;
+      }
       flush.deferred.removeWhere(batches.confirmed.contains);
       flush.deferred.removeWhere(batches.rejected.contains);
       _deferred.addAll(flush.deferred);
@@ -2057,7 +2066,7 @@ class Context {
   final Expando<List<SwitchbackUnit>> _servedUnits =
       Expando<List<SwitchbackUnit>>();
   final List<GoalAchievement> _achievements = [];
-  bool _goalsFirst = false;
+  bool _goalsFirst = true;
   Set<Object> _deferred = LinkedHashSet<Object>.identity();
   final List<Attribute> _attributes = [];
   final Map<String, dynamic> _systemAttributes = {};

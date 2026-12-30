@@ -268,6 +268,99 @@ void main() {
     });
   }
 
+  test('retains exposures while rejected goals keep arriving', () async {
+    final recorder = _Recorder();
+    final context = await _context(recorder);
+    final accepted = <String>[];
+    recorder.onPut = () {
+      if (recorder.goals.last.isNotEmpty) {
+        recorder.statuses.add(413);
+      } else {
+        accepted.addAll(recorder.exposures.last);
+      }
+    };
+    for (int round = 0; round < 7; round++) {
+      final name = 'visible-$round';
+      context.setOverride(name, 1);
+      context.getTreatment(name);
+      context.track('bad1', null);
+      context.track('bad2', null);
+      await expectLater(context.publish(), throwsException);
+      expect(context.getPendingCount() + accepted.length, 3 * (round + 1));
+      if (round.isEven) {
+        expect(accepted, [for (int i = 0; i <= round; i++) 'visible-$i']);
+      }
+    }
+  });
+
+  test('sends held exposures after the last retry recovers', () async {
+    final recorder = _Recorder()..statuses.add(413);
+    final context = await _context(recorder);
+    context.track('retry', null);
+    await expectLater(context.publish(), throwsException);
+    context.setOverride('visible', 1);
+    context.getTreatment('visible');
+    context.track('fresh', null);
+    await context.publish();
+    expect(context.getPendingCount(), 0);
+    expect(recorder.goals.skip(1).expand((g) => g), ['retry', 'fresh']);
+    expect(recorder.exposures.expand((e) => e), ['visible']);
+  });
+
+  test('nested publishes do not reset the waiting exposure turn', () async {
+    final recorder = _Recorder()..statuses.add(413);
+    final context = await _context(recorder);
+    context.track('bad', null);
+    await expectLater(context.publish(), throwsException);
+    context.setOverride('visible', 1);
+    context.getTreatment('visible');
+    final accepted = <String>[];
+    for (int round = 0; round < 2; round++) {
+      context.track('bad', null);
+      var overlap = true;
+      recorder.onPut = () {
+        final goals = recorder.goals.last;
+        final exposures = recorder.exposures.last;
+        if (overlap) {
+          overlap = false;
+          context.track('concurrent', null);
+          context.publish();
+        }
+        if (goals.contains('bad')) {
+          recorder.statuses.add(413);
+        } else {
+          accepted.addAll([...goals, ...exposures]);
+        }
+      };
+      await expectLater(context.publish(), throwsException);
+    }
+    expect(accepted, ['concurrent', 'concurrent', 'visible']);
+    expect(context.getPendingCount(), 3);
+  });
+
+  test('interruption does not use up the waiting goal turn', () async {
+    final recorder = _Recorder()..statuses.addAll([413, 401]);
+    final context = await _context(recorder);
+    context.track('bad', null);
+    await expectLater(context.publish(), throwsException);
+    context.setOverride('bad-exposure', 1);
+    context.getTreatment('bad-exposure');
+    context.track('visible', null);
+    await expectLater(context.publish(), throwsException);
+    final accepted = <String>[];
+    recorder.onPut = () {
+      if (recorder.exposures.last.isNotEmpty ||
+          recorder.goals.last.contains('bad')) {
+        recorder.statuses.add(413);
+      } else {
+        accepted.addAll(recorder.goals.last);
+      }
+    };
+    await expectLater(context.publish(), throwsException);
+    expect(accepted, ['visible']);
+    expect(context.getPendingCount(), 2);
+  });
+
   test('bounds recovery attempts even with interleaved successes', () async {
     final recorder = _Recorder();
     final context = await _context(recorder);
