@@ -757,8 +757,12 @@ class Context {
         .then((_) {}, onError: (_) {})
         .whenComplete(() => _inFlightFlushes.remove(future));
 
-    final _Flush flush =
-        _Flush(result, calls, closes, _exposures, _achievements, _deferred);
+    final mixedRetry = _deferred.isNotEmpty &&
+        _exposures.any((e) => !_deferred.contains(e)) &&
+        _achievements.any((e) => !_deferred.contains(e));
+    final _Flush flush = _Flush(result, calls, closes, _exposures,
+        _achievements, _deferred, mixedRetry && _goalsFirst);
+    _goalsFirst = !mixedRetry || !_goalsFirst;
     _deferred = LinkedHashSet<Object>.identity();
     _pendingCount = 0;
     _sendNext(flush);
@@ -790,8 +794,11 @@ class Context {
         ? flush.deferred.firstWhere((e) =>
             !batches.rejected.contains(e) && !batches.confirmed.contains(e))
         : null;
+    final goalsFirst = flush.goalsFirst && flush.achievements.any(fresh);
     bool eligible(Object e) {
-      if (firstRetry == null) return fresh(e);
+      if (firstRetry == null) {
+        return (!goalsFirst || e is GoalAchievement) && fresh(e);
+      }
       if (leading) return identical(e, firstRetry);
       if (batches.rejected.contains(e)) return false;
       if (firstRetry is GoalAchievement) return e is GoalAchievement;
@@ -2050,6 +2057,7 @@ class Context {
   final Expando<List<SwitchbackUnit>> _servedUnits =
       Expando<List<SwitchbackUnit>>();
   final List<GoalAchievement> _achievements = [];
+  bool _goalsFirst = false;
   Set<Object> _deferred = LinkedHashSet<Object>.identity();
   final List<Attribute> _attributes = [];
   final Map<String, dynamic> _systemAttributes = {};
@@ -2100,7 +2108,7 @@ Context createClientContext(
 // order.
 class _Flush {
   _Flush(this.result, this.nested, this.closes, final List<Exposure> exposures,
-      final List<GoalAchievement> achievements, this.deferred)
+      final List<GoalAchievement> achievements, this.deferred, this.goalsFirst)
       : exposures = List.of(exposures),
         achievements = List.of(achievements) {
     exposures.clear();
@@ -2110,6 +2118,7 @@ class _Flush {
   final Completer<void> result;
   final batches = PublishBatches();
   final Set<Object> deferred;
+  final bool goalsFirst;
   // The flushes started inside the publisher during the same call.
   final List<Future<void>> nested;
   // Whether a close() made inside the publisher sent it.

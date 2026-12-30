@@ -414,7 +414,7 @@ final contextConfig = ContextConfig.create(
 | `error`    | Context receives an error                          | Error object                              |
 | `ready`    | Context turns ready                                | `ContextData` used to initialize          |
 | `refresh`  | `refresh()` method succeeds                        | `ContextData` used to refresh             |
-| `publish`  | Default publisher sends a batch successfully      | `PublishEvent` sent to collector          |
+| `publish`  | A batch or custom publish succeeds                | `PublishEvent` sent to collector          |
 | `exposure` | `getTreatment()` succeeds on first exposure        | `Exposure` enqueued for publishing        |
 | `goal`     | `track()` method succeeds                          | `GoalAchievement` enqueued for publishing |
 | `close`    | `close()` method succeeds the first time           | `null`                                    |

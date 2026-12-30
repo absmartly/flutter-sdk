@@ -239,6 +239,35 @@ void main() {
     expect(context.getPendingCount(), 6);
   });
 
+  for (final count in [1, 2]) {
+    test('delivers goals while $count rejected exposures keep arriving',
+        () async {
+      final recorder = _Recorder();
+      final context = await _context(recorder);
+      final accepted = <String>[];
+      recorder.onPut = () {
+        if (recorder.exposures.last.isNotEmpty) {
+          recorder.statuses.add(413);
+        } else {
+          accepted.addAll(recorder.goals.last);
+        }
+      };
+      for (int round = 0; round < 6; round++) {
+        for (int i = 0; i < count; i++) {
+          final name = 'bad-$round-$i';
+          context.setOverride(name, 1);
+          context.getTreatment(name);
+        }
+        context.track('goal-$round', null);
+        await expectLater(context.publish(), throwsException);
+        if (round.isOdd) {
+          expect(accepted, [for (int i = 0; i <= round; i++) 'goal-$i']);
+          expect(context.getPendingCount(), count * (round + 1));
+        }
+      }
+    });
+  }
+
   test('bounds recovery attempts even with interleaved successes', () async {
     final recorder = _Recorder();
     final context = await _context(recorder);
